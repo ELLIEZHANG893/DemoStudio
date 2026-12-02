@@ -6,7 +6,7 @@ struct RecorderView: View {
     @ObservedObject var viewModel: RecorderViewModel
 
     var body: some View {
-        VStack(spacing: 16) {
+        VStack(spacing: 20) {
             header
 
             if !viewModel.isPermissionGranted {
@@ -25,7 +25,8 @@ struct RecorderView: View {
             footer
         }
         .padding(24)
-        .frame(width: 400)
+        .frame(width: 480)
+        .background(Color(nsColor: .windowBackgroundColor))
         .onAppear { viewModel.refreshPermission() }
         .onReceive(NotificationCenter.default.publisher(
             for: NSApplication.didBecomeActiveNotification
@@ -42,24 +43,20 @@ struct RecorderView: View {
     // MARK: - Chrome
 
     private var header: some View {
-        VStack(spacing: 4) {
-            Text("Demo Studio")
-                .font(.system(size: 22, weight: .semibold))
-            Text(headerSubtitle)
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-        }
-    }
-
-    private var headerSubtitle: String {
-        switch viewModel.screen {
-        case .setup(.scope) where !viewModel.hasChosenScope:
-            return "先选择录制范围，再逐步配置"
-        case .setup:
-            return "一步一项，随时可以跳过剩下的"
-        case .ready:
-            return "全屏或区域录制，含麦克风与系统音频，导出 MP4"
+        HStack(spacing: 12) {
+            Image(systemName: "record.circle")
+                .font(.system(size: 25, weight: .medium))
+                .foregroundStyle(.white)
+                .frame(width: 46, height: 46)
+                .background(Color.indigo.gradient, in: RoundedRectangle(cornerRadius: 14))
+            VStack(alignment: .leading, spacing: 5) {
+                Text(viewModel.phase == .recording ? "录制进行中" : "准备好，开始创作")
+                    .font(.system(size: 20, weight: .semibold))
+                Text("选择画面，带上你的声音。")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
         }
     }
 
@@ -84,37 +81,50 @@ struct RecorderView: View {
         .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
     }
 
-    /// Doubles as progress and as navigation: a finished step can be revisited by clicking it.
+    /// Named tabs keep configuration discoverable without a numbered wizard.
     private func stepIndicator(current: SetupStep) -> some View {
         HStack(spacing: 4) {
             ForEach(SetupStep.allCases) { step in
-                Button {
-                    viewModel.jump(to: step)
-                } label: {
-                    Text("\(step.number)")
-                        .font(.caption.weight(.bold))
-                        .foregroundStyle(step == current ? Color.white : .secondary)
-                        .frame(width: 22, height: 22)
-                        .background(indicatorFill(for: step, current: current), in: Circle())
+                Button { viewModel.jump(to: step) } label: {
+                    VStack(spacing: 6) {
+                        Image(systemName: stepIcon(step))
+                            .font(.system(size: 15, weight: .medium))
+                        Text(stepLabel(step)).font(.system(size: 11, weight: .medium))
+                    }
+                    .foregroundStyle(step == current ? Color.indigo : Color.secondary)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 10)
+                    .background(step == current ? Color.indigo.opacity(0.10) : Color.clear,
+                                in: RoundedRectangle(cornerRadius: 10))
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .disabled(!viewModel.canJump(to: step))
-                .help(step.title)
-
-                if !step.isLast {
-                    Rectangle()
-                        .fill(.quaternary)
-                        .frame(height: 1)
-                }
+                .accessibilityLabel(step.title)
             }
+        }
+        .padding(4)
+        .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 14))
+    }
+
+    private func stepIcon(_ step: SetupStep) -> String {
+        switch step {
+        case .scope: return "rectangle.dashed"
+        case .camera: return "video"
+        case .zoom: return "plus.magnifyingglass"
+        case .audio: return "waveform"
+        case .subtitles: return "captions.bubble"
         }
     }
 
-    private func indicatorFill(for step: SetupStep, current: SetupStep) -> AnyShapeStyle {
-        if step == current {
-            return AnyShapeStyle(Color.accentColor)
+    private func stepLabel(_ step: SetupStep) -> String {
+        switch step {
+        case .scope: return "画面"
+        case .camera: return "摄像头"
+        case .zoom: return "缩放"
+        case .audio: return "声音"
+        case .subtitles: return "字幕"
         }
-        return AnyShapeStyle(.quaternary)
     }
 
     private func navigation(for step: SetupStep) -> some View {
@@ -135,17 +145,18 @@ struct RecorderView: View {
                 Button {
                     viewModel.goToNextStep()
                 } label: {
-                    Text(step.isLast ? "完成，去录制" : "下一步")
+                    Text(step.isLast ? "完成设置" : "继续设置")
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 6)
                 }
                 .buttonStyle(.borderedProminent)
+                .tint(.indigo)
                 .controlSize(.large)
                 .disabled(!viewModel.canLeaveCurrentStep)
             }
 
             if !step.isLast, viewModel.canLeaveCurrentStep {
-                Button("跳过剩下的，直接去录制") { viewModel.finishSetup() }
+                Button("使用当前设置，前往录制") { viewModel.finishSetup() }
                     .buttonStyle(.link)
                     .font(.caption)
             }
@@ -168,11 +179,15 @@ struct RecorderView: View {
                         .font(.caption)
                 }
             } else {
-                Text("保存到 \(viewModel.recordingsDirectory.path)")
-                    .font(.caption)
-                    .foregroundStyle(.tertiary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+                HStack(spacing: 6) {
+                    Image(systemName: "folder")
+                    Text("保存至 DemoStudio")
+                    Spacer()
+                    Text("MP4 · 本地保存")
+                }
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .help(viewModel.recordingsDirectory.path)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -187,7 +202,7 @@ struct RecorderView: View {
                 Text(step.title)
                     .font(.headline)
                 Spacer()
-                Text("第 \(step.number) / \(SetupStep.allCases.count) 步")
+                Text("录制设置")
                     .font(.caption)
                     .foregroundStyle(.tertiary)
                     .monospacedDigit()
@@ -240,31 +255,42 @@ struct RecorderView: View {
                 }
             }
         } else {
-            Text("画中画会放在这个范围里，所以需要先定下来。")
+            Text("你想录下哪一部分？")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+
+            HStack(spacing: 12) {
+                scopeOption(title: "整个屏幕", detail: "完整展示操作过程", icon: "display") {
+                    viewModel.useFullScreen()
+                }
+                scopeOption(title: "自定义区域", detail: "只聚焦需要的内容", icon: "viewfinder") {
+                    viewModel.selectRegion()
+                }
+            }
+            Text("选择后可调整清晰度、帧率和其他录制选项。")
                 .font(.caption)
                 .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-
-            Button {
-                viewModel.useFullScreen()
-            } label: {
-                Label("全屏", systemImage: "rectangle.dashed")
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 6)
-            }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.large)
-
-            Button {
-                viewModel.selectRegion()
-            } label: {
-                Label("自定义区域…", systemImage: "crop")
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 6)
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.large)
         }
+    }
+
+    private func scopeOption(title: String, detail: String, icon: String,
+                             action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: 10) {
+                Image(systemName: icon)
+                    .font(.system(size: 27, weight: .light))
+                    .foregroundStyle(Color.indigo)
+                    .frame(height: 38)
+                Text(title).font(.system(size: 14, weight: .semibold))
+                Text(detail).font(.system(size: 11)).foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(16)
+            .background(Color.indigo.opacity(0.045), in: RoundedRectangle(cornerRadius: 12))
+            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.indigo.opacity(0.16)))
+            .contentShape(RoundedRectangle(cornerRadius: 12))
+        }
+        .buttonStyle(.plain)
     }
 
     @ViewBuilder
@@ -602,8 +628,10 @@ struct RecorderView: View {
         }
         .pickerStyle(.segmented)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(14)
-        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 10))
+        .padding(18)
+        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 16))
+        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Color.primary.opacity(0.06)))
+        .shadow(color: .black.opacity(0.035), radius: 10, y: 4)
     }
 
     // MARK: - Derived state

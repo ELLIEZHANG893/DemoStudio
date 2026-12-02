@@ -4,10 +4,10 @@ struct SubtitleJobResult: Sendable {
     var srtURL: URL
     var captionedVideoURL: URL?
     var segmentCount: Int
-    var burnError: Error?
+    var burnErrorDescription: String?
 }
 
-/// Runs transcription → SRT → optional burned-in MP4 for a finished recording.
+/// Runs transcription → SRT → burned-in MP4 for a finished recording.
 enum SubtitleGenerator {
     static func generate(
         for videoURL: URL,
@@ -26,9 +26,10 @@ enum SubtitleGenerator {
         try SRTWriter.write(segments, to: srtURL)
         progress(0.78)
 
+        let baseName = videoURL.deletingPathExtension().lastPathComponent
         let captionedURL = videoURL
-            .deletingPathExtension()
-            .appendingPathExtension("字幕")
+            .deletingLastPathComponent()
+            .appendingPathComponent("\(baseName)-字幕")
             .appendingPathExtension("mp4")
 
         do {
@@ -42,7 +43,7 @@ enum SubtitleGenerator {
                 srtURL: srtURL,
                 captionedVideoURL: captionedURL,
                 segmentCount: segments.count,
-                burnError: nil
+                burnErrorDescription: nil
             )
         } catch {
             progress(1)
@@ -50,7 +51,8 @@ enum SubtitleGenerator {
                 srtURL: srtURL,
                 captionedVideoURL: nil,
                 segmentCount: segments.count,
-                burnError: error
+                burnErrorDescription: (error as? LocalizedError)?.errorDescription
+                    ?? error.localizedDescription
             )
         }
     }

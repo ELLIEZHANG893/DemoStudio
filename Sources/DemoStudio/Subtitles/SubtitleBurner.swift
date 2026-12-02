@@ -1,183 +1,383 @@
 import AVFoundation
 import AppKit
 import CoreMedia
+import CoreText
 import Foundation
-import QuartzCore
 
 /// Burns subtitle cues into a new MP4 next to the original recording.
+///
+/// Draws captions with Core Graphics onto each decoded frame, then muxes the
+/// original AAC audio back in. Writing audio concurrently with the reader/writer
+/// loop previously produced captioned files with no audio track at all.
 enum SubtitleBurner {
     static func burn(
         videoURL: URL,
         segments: [SubtitleSegment],
         outputURL: URL
     ) async throws {
+        try await Task.detached(priority: .userInitiated) {
+            try Self.burnSync(videoURL: videoURL, segments: segments, outputURL: outputURL)
+        }.value
+    }
+
+    private static func burnSync(
+        videoURL: URL,
+        segments: [SubtitleSegment],
+        outputURL: URL
+    ) throws {
+        let validSegments = segments.filter(\.isValid)
+        guard !validSegments.isEmpty else {
+            throw RecordingError.subtitleEmpty
+        }
+
+        let tempVideoURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DemoStudio-burn-\(UUID().uuidString).mp4")
+        defer { try? FileManager.default.removeItem(at: tempVideoURL) }
+
+        try writeCaptionedVideoOnly(
+            videoURL: videoURL,
+            segments: validSegments,
+            outputURL: tempVideoURL
+        )
+        try muxOriginalAudio(
+            videoURL: tempVideoURL,
+            audioFrom: videoURL,
+            outputURL: outputURL
+        )
+    }
+
+    // MARK: - Video with captions (no audio)
+
+    private static func writeCaptionedVideoOnly(
+        videoURL: URL,
+        segments: [SubtitleSegment],
+        outputURL: URL
+    ) throws {
         let asset = AVURLAsset(url: videoURL)
-        let duration = try await asset.load(.duration)
-        let videoTracks = try await asset.loadTracks(withMediaType: .video)
-        let audioTracks = try await asset.loadTracks(withMediaType: .audio)
+        let videoTracks = asset.tracks(withMediaType: .video)
         guard let videoTrack = videoTracks.first else {
             throw RecordingError.subtitleBurnFailed(underlying: nil)
         }
 
+        let naturalSize = videoTrack.naturalSize
+        let transform = videoTrack.preferredTransform
+        let transformed = CGRect(origin: .zero, size: naturalSize).applying(transform)
+        var width = Int(abs(transformed.width).rounded())
+        var height = Int(abs(transformed.height).rounded())
+        if width % 2 != 0 { width -= 1 }
+        if height % 2 != 0 { height -= 1 }
+        width = max(2, width)
+        height = max(2, height)
+        let renderSize = CGSize(width: width, height: height)
+
+        let reader: AVAssetReader
+        do {
+            reader = try AVAssetReader(asset: asset)
+        } catch {
+            throw RecordingError.subtitleBurnFailed(underlying: error)
+        }
+
+        let videoOutput = AVAssetReaderTrackOutput(
+            track: videoTrack,
+            outputSettings: [
+                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
+            ]
+        )
+        videoOutput.alwaysCopiesSampleData = false
+        guard reader.canAdd(videoOutput) else {
+            throw RecordingError.subtitleBurnFailed(underlying: nil)
+        }
+        reader.add(videoOutput)
+
+        try? FileManager.default.removeItem(at: outputURL)
+        let writer: AVAssetWriter
+        do {
+            writer = try AVAssetWriter(outputURL: outputURL, fileType: .mp4)
+        } catch {
+            throw RecordingError.subtitleBurnFailed(underlying: error)
+        }
+
+        let fps = Double(videoTrack.nominalFrameRate)
+        let safeFPS = fps > 1 ? fps : 30
+        let writerVideo = AVAssetWriterInput(
+            mediaType: .video,
+            outputSettings: [
+                AVVideoCodecKey: AVVideoCodecType.h264,
+                AVVideoWidthKey: width,
+                AVVideoHeightKey: height,
+                AVVideoCompressionPropertiesKey: [
+                    AVVideoAverageBitRateKey: max(2_000_000, width * height * 4),
+                    AVVideoExpectedSourceFrameRateKey: safeFPS,
+                    AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel
+                ]
+            ]
+        )
+        writerVideo.expectsMediaDataInRealTime = false
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(
+            assetWriterInput: writerVideo,
+            sourcePixelBufferAttributes: [
+                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+                kCVPixelBufferWidthKey as String: width,
+                kCVPixelBufferHeightKey as String: height,
+                // Lets Core Image write straight into the buffer instead of copying it back
+                // through the CPU on every frame.
+                kCVPixelBufferIOSurfacePropertiesKey as String: [:] as CFDictionary
+            ]
+        )
+        guard writer.canAdd(writerVideo) else {
+            throw RecordingError.subtitleBurnFailed(underlying: nil)
+        }
+        writer.add(writerVideo)
+
+        guard reader.startReading() else {
+            throw RecordingError.subtitleBurnFailed(underlying: reader.error)
+        }
+        guard writer.startWriting() else {
+            throw RecordingError.subtitleBurnFailed(underlying: writer.error)
+        }
+        writer.startSession(atSourceTime: .zero)
+
+        // Built once and reused for every frame. A CIContext carries its own Metal device,
+        // shader cache and texture heap, so building one per frame walked a long recording
+        // straight into tens of gigabytes.
+        let renderContext = CIContext(options: [
+            .workingColorSpace: NSNull(),
+            .cacheIntermediates: false
+        ])
+        let captionStyle = CaptionStyle(renderSize: renderSize)
+
+        var pixelBufferPool = adaptor.pixelBufferPool
+        while let sample = videoOutput.copyNextSampleBuffer() {
+            autoreleasepool {
+                guard let imageBuffer = CMSampleBufferGetImageBuffer(sample) else { return }
+                let pts = CMSampleBufferGetPresentationTimeStamp(sample)
+                let seconds = CMTimeGetSeconds(pts)
+
+                while !writerVideo.isReadyForMoreMediaData {
+                    Thread.sleep(forTimeInterval: 0.002)
+                }
+
+                var outputBuffer: CVPixelBuffer?
+                if let pool = pixelBufferPool {
+                    CVPixelBufferPoolCreatePixelBuffer(nil, pool, &outputBuffer)
+                }
+                if outputBuffer == nil {
+                    CVPixelBufferCreate(
+                        nil,
+                        width,
+                        height,
+                        kCVPixelFormatType_32BGRA,
+                        [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary,
+                        &outputBuffer
+                    )
+                    pixelBufferPool = adaptor.pixelBufferPool
+                }
+                guard let outputBuffer else { return }
+
+                copyFrame(
+                    source: imageBuffer,
+                    destination: outputBuffer,
+                    transform: transform,
+                    renderSize: renderSize,
+                    context: renderContext
+                )
+                // Only the frames that actually carry a cue pay for the CPU drawing, and for
+                // the GPU sync that reading the buffer back forces.
+                if let cue = segments.last(where: { seconds + 0.001 >= $0.start && seconds < $0.end }) {
+                    drawCaption(cue, into: outputBuffer, style: captionStyle)
+                }
+                _ = adaptor.append(outputBuffer, withPresentationTime: pts)
+            }
+        }
+
+        writerVideo.markAsFinished()
+        let finish = DispatchSemaphore(value: 0)
+        writer.finishWriting { finish.signal() }
+        finish.wait()
+        reader.cancelReading()
+
+        guard writer.status == .completed else {
+            throw RecordingError.subtitleBurnFailed(underlying: writer.error)
+        }
+    }
+
+    // MARK: - Mux original audio
+
+    private static func muxOriginalAudio(
+        videoURL: URL,
+        audioFrom originalURL: URL,
+        outputURL: URL
+    ) throws {
+        let videoAsset = AVURLAsset(url: videoURL)
+        let audioAsset = AVURLAsset(url: originalURL)
         let composition = AVMutableComposition()
-        guard let compositionVideo = composition.addMutableTrack(
-            withMediaType: .video,
-            preferredTrackID: kCMPersistentTrackID_Invalid
-        ) else {
+
+        guard let sourceVideo = videoAsset.tracks(withMediaType: .video).first,
+              let compositionVideo = composition.addMutableTrack(
+                withMediaType: .video,
+                preferredTrackID: kCMPersistentTrackID_Invalid
+              )
+        else {
             throw RecordingError.subtitleBurnFailed(underlying: nil)
         }
 
+        let duration = videoAsset.duration
         let timeRange = CMTimeRange(start: .zero, duration: duration)
-        try compositionVideo.insertTimeRange(timeRange, of: videoTrack, at: .zero)
-        compositionVideo.preferredTransform = try await videoTrack.load(.preferredTransform)
+        try compositionVideo.insertTimeRange(timeRange, of: sourceVideo, at: .zero)
+        compositionVideo.preferredTransform = sourceVideo.preferredTransform
 
-        if let audioTrack = audioTracks.first,
+        if let sourceAudio = audioAsset.tracks(withMediaType: .audio).first,
            let compositionAudio = composition.addMutableTrack(
             withMediaType: .audio,
             preferredTrackID: kCMPersistentTrackID_Invalid
            )
         {
-            try? compositionAudio.insertTimeRange(timeRange, of: audioTrack, at: .zero)
+            let audioDuration = min(duration, audioAsset.duration)
+            let audioRange = CMTimeRange(start: .zero, duration: audioDuration)
+            try? compositionAudio.insertTimeRange(audioRange, of: sourceAudio, at: .zero)
         }
-
-        let naturalSize = try await videoTrack.load(.naturalSize)
-        let transform = try await videoTrack.load(.preferredTransform)
-        let renderSize = CGSizeAppliedByTransform(naturalSize, transform)
-        let frameDuration = try await videoTrack.load(.minFrameDuration)
-        let safeFrameDuration = frameDuration.isValid && frameDuration.value > 0
-            ? frameDuration
-            : CMTime(value: 1, timescale: 30)
-
-        let videoComposition = AVMutableVideoComposition()
-        videoComposition.renderSize = CGSize(
-            width: abs(renderSize.width.rounded()),
-            height: abs(renderSize.height.rounded())
-        )
-        videoComposition.frameDuration = safeFrameDuration
-
-        let instruction = AVMutableVideoCompositionInstruction()
-        instruction.timeRange = timeRange
-        let layerInstruction = AVMutableVideoCompositionLayerInstruction(assetTrack: compositionVideo)
-        layerInstruction.setTransform(transform, at: .zero)
-        instruction.layerInstructions = [layerInstruction]
-        videoComposition.instructions = [instruction]
-
-        let parentLayer = CALayer()
-        let videoLayer = CALayer()
-        let size = videoComposition.renderSize
-        parentLayer.frame = CGRect(origin: .zero, size: size)
-        videoLayer.frame = parentLayer.bounds
-        parentLayer.addSublayer(videoLayer)
-
-        let totalSeconds = max(CMTimeGetSeconds(duration), 0.1)
-        for segment in segments where segment.isValid {
-            parentLayer.addSublayer(
-                makeTextLayer(for: segment, canvasSize: size, totalDuration: totalSeconds)
-            )
-        }
-
-        videoComposition.animationTool = AVVideoCompositionCoreAnimationTool(
-            postProcessingAsVideoLayer: videoLayer,
-            in: parentLayer
-        )
 
         try? FileManager.default.removeItem(at: outputURL)
-        guard let export = AVAssetExportSession(
-            asset: composition,
-            presetName: AVAssetExportPresetHighestQuality
-        ) else {
+
+        // Prefer passthrough so we keep the original AAC bitstream when possible.
+        let preset = AVAssetExportPresetPassthrough
+        guard let export = AVAssetExportSession(asset: composition, presetName: preset)
+            ?? AVAssetExportSession(asset: composition, presetName: AVAssetExportPresetHighestQuality)
+        else {
             throw RecordingError.subtitleBurnFailed(underlying: nil)
         }
         export.outputURL = outputURL
         export.outputFileType = .mp4
-        export.videoComposition = videoComposition
 
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            export.exportAsynchronously {
-                continuation.resume()
-            }
+        let semaphore = DispatchSemaphore(value: 0)
+        export.exportAsynchronously { semaphore.signal() }
+        semaphore.wait()
+
+        if export.status == .completed {
+            return
         }
 
-        guard export.status == .completed else {
+        // Passthrough can fail when track layouts differ; fall back to a re-encode.
+        try? FileManager.default.removeItem(at: outputURL)
+        guard let fallback = AVAssetExportSession(
+            asset: composition,
+            presetName: AVAssetExportPresetHighestQuality
+        ) else {
             throw RecordingError.subtitleBurnFailed(underlying: export.error)
+        }
+        fallback.outputURL = outputURL
+        fallback.outputFileType = .mp4
+        let again = DispatchSemaphore(value: 0)
+        fallback.exportAsynchronously { again.signal() }
+        again.wait()
+
+        guard fallback.status == .completed else {
+            throw RecordingError.subtitleBurnFailed(underlying: fallback.error ?? export.error)
         }
     }
 
-    // MARK: - Text layers
+    // MARK: - Drawing
 
-    private static func makeTextLayer(
-        for segment: SubtitleSegment,
-        canvasSize: CGSize,
-        totalDuration: TimeInterval
-    ) -> CATextLayer {
-        let fontSize = max(28, min(canvasSize.height * 0.045, 64))
-        let horizontalPadding = canvasSize.width * 0.08
-        let maxTextWidth = canvasSize.width - horizontalPadding * 2
+    /// Everything about a caption that depends only on the frame size, worked out once rather
+    /// than on each of the thousands of frames.
+    private struct CaptionStyle {
+        let renderSize: CGSize
+        let fontSize: CGFloat
+        let colorSpace: CGColorSpace
+        let attributes: [NSAttributedString.Key: Any]
 
-        let paragraph = NSMutableParagraphStyle()
-        paragraph.alignment = .center
-        paragraph.lineBreakMode = .byWordWrapping
+        init(renderSize: CGSize) {
+            self.renderSize = renderSize
+            fontSize = max(32, min(renderSize.height * 0.055, 72))
+            colorSpace = CGColorSpaceCreateDeviceRGB()
+            attributes = [
+                .font: CTFontCreateWithName("PingFangSC-Semibold" as CFString, fontSize, nil),
+                .foregroundColor: NSColor.white,
+                .strokeColor: NSColor.black,
+                .strokeWidth: -3.0
+            ]
+        }
+    }
 
-        let attributes: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: fontSize, weight: .semibold),
-            .foregroundColor: NSColor.white,
-            .paragraphStyle: paragraph
-        ]
-        let attributed = NSAttributedString(string: segment.text, attributes: attributes)
+    private static func copyFrame(
+        source: CVPixelBuffer,
+        destination: CVPixelBuffer,
+        transform: CGAffineTransform,
+        renderSize: CGSize,
+        context: CIContext
+    ) {
+        var image = CIImage(cvPixelBuffer: source).transformed(by: transform)
+        image = image.transformed(
+            by: CGAffineTransform(
+                translationX: -image.extent.origin.x,
+                y: -image.extent.origin.y
+            )
+        )
+        let bounds = CGRect(origin: .zero, size: renderSize)
+        // Buffers come back from a pool still holding an earlier frame, so anything the video
+        // does not cover has to be painted over rather than left behind.
+        let opaque = image.composited(over: CIImage(color: .black).cropped(to: bounds))
+        context.render(opaque, to: destination, bounds: bounds, colorSpace: nil)
+    }
+
+    private static func drawCaption(
+        _ cue: SubtitleSegment,
+        into destination: CVPixelBuffer,
+        style: CaptionStyle
+    ) {
+        CVPixelBufferLockBaseAddress(destination, [])
+        defer { CVPixelBufferUnlockBaseAddress(destination, []) }
+
+        guard let context = CGContext(
+            data: CVPixelBufferGetBaseAddress(destination),
+            width: CVPixelBufferGetWidth(destination),
+            height: CVPixelBufferGetHeight(destination),
+            bitsPerComponent: 8,
+            bytesPerRow: CVPixelBufferGetBytesPerRow(destination),
+            space: style.colorSpace,
+            bitmapInfo: CGBitmapInfo.byteOrder32Little.rawValue
+                | CGImageAlphaInfo.premultipliedFirst.rawValue
+        ) else { return }
+
+        let renderSize = style.renderSize
+        let fontSize = style.fontSize
+        let attributed = NSAttributedString(string: cue.text, attributes: style.attributes)
+        let maxTextWidth = renderSize.width * 0.84
         let bounding = attributed.boundingRect(
-            with: CGSize(width: maxTextWidth, height: canvasSize.height * 0.3),
+            with: CGSize(width: maxTextWidth, height: renderSize.height * 0.3),
             options: [.usesLineFragmentOrigin, .usesFontLeading]
         )
 
-        let boxWidth = min(maxTextWidth, ceil(bounding.width) + fontSize * 1.2)
-        let boxHeight = max(ceil(bounding.height) + fontSize * 0.7, fontSize * 1.4)
-        let x = (canvasSize.width - boxWidth) / 2
-        // Core Animation video composition uses a bottom-left origin.
-        let y = canvasSize.height * 0.08
+        let boxWidth = min(maxTextWidth, max(ceil(bounding.width) + fontSize * 1.3, fontSize * 4))
+        let boxHeight = max(ceil(bounding.height) + fontSize * 0.85, fontSize * 1.6)
+        let boxRect = CGRect(
+            x: (renderSize.width - boxWidth) / 2,
+            y: renderSize.height * 0.06,
+            width: boxWidth,
+            height: boxHeight
+        )
 
-        let textLayer = CATextLayer()
-        textLayer.contentsScale = 2
-        textLayer.alignmentMode = .center
-        textLayer.isWrapped = true
-        textLayer.string = attributed
-        textLayer.frame = CGRect(x: x, y: y, width: boxWidth, height: boxHeight)
-        textLayer.backgroundColor = NSColor.black.withAlphaComponent(0.62).cgColor
-        textLayer.cornerRadius = fontSize * 0.25
-        textLayer.masksToBounds = true
-        textLayer.opacity = 0
+        context.setFillColor(NSColor.black.withAlphaComponent(0.75).cgColor)
+        context.addPath(
+            CGPath(
+                roundedRect: boxRect,
+                cornerWidth: fontSize * 0.3,
+                cornerHeight: fontSize * 0.3,
+                transform: nil
+            )
+        )
+        context.fillPath()
 
-        let visibleDuration = max(0.15, segment.end - segment.start)
-        let begin = max(0, segment.start)
-        let end = min(totalDuration, segment.end)
-
-        // One keyframe animation per cue: invisible → visible → invisible. Competing
-        // fadeIn/fadeOut animations left opacity at 0 for the whole export.
-        let opacity = CAKeyframeAnimation(keyPath: "opacity")
-        opacity.duration = visibleDuration
-        opacity.beginTime = AVCoreAnimationBeginTimeAtZero + begin
-        opacity.values = [0, 1, 1, 0]
-        opacity.keyTimes = [0, 0.02, 0.98, 1]
-        opacity.fillMode = .forwards
-        opacity.isRemovedOnCompletion = false
-        textLayer.add(opacity, forKey: "opacity-\(begin)")
-
-        // Safety net: hide the layer outside its window on the full timeline.
-        if end < totalDuration - 0.01 {
-            let hide = CABasicAnimation(keyPath: "opacity")
-            hide.fromValue = 0
-            hide.toValue = 0
-            hide.beginTime = AVCoreAnimationBeginTimeAtZero + end
-            hide.duration = max(0.01, totalDuration - end)
-            hide.fillMode = .forwards
-            hide.isRemovedOnCompletion = false
-            textLayer.add(hide, forKey: "hide-\(begin)")
-        }
-
-        return textLayer
-    }
-
-    private static func CGSizeAppliedByTransform(_ size: CGSize, _ transform: CGAffineTransform) -> CGSize {
-        let rect = CGRect(origin: .zero, size: size).applying(transform)
-        return CGSize(width: abs(rect.width), height: abs(rect.height))
+        let textRect = boxRect.insetBy(dx: fontSize * 0.35, dy: fontSize * 0.22)
+        let framesetter = CTFramesetterCreateWithAttributedString(attributed)
+        let frame = CTFramesetterCreateFrame(
+            framesetter,
+            CFRangeMake(0, attributed.length),
+            CGPath(rect: textRect, transform: nil),
+            nil
+        )
+        context.saveGState()
+        CTFrameDraw(frame, context)
+        context.restoreGState()
     }
 }

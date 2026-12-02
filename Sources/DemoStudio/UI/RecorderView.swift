@@ -6,24 +6,20 @@ struct RecorderView: View {
     @ObservedObject var viewModel: RecorderViewModel
 
     var body: some View {
-        VStack(spacing: 18) {
+        VStack(spacing: 16) {
             header
 
             if !viewModel.isPermissionGranted {
                 permissionCard
             }
 
-            if !viewModel.hasChosenScope {
-                scopeChooserCard
-            } else {
-                scopeCard
-                cameraCard
-                audioCard
-                recordControl
-            }
-
-            if viewModel.lastRecordingURL != nil {
-                subtitleCard
+            switch viewModel.screen {
+            case .setup(let step):
+                stepIndicator(current: step)
+                stepCard(step)
+                navigation(for: step)
+            case .ready:
+                readyPanel
             }
 
             footer
@@ -43,20 +39,27 @@ struct RecorderView: View {
         }
     }
 
-    // MARK: - Sections
+    // MARK: - Chrome
 
     private var header: some View {
         VStack(spacing: 4) {
             Text("Demo Studio")
                 .font(.system(size: 22, weight: .semibold))
-            Text(
-                viewModel.hasChosenScope
-                    ? "全屏或区域录制，含麦克风与系统音频，导出 MP4"
-                    : "先选择录制范围，再配置画中画与音频"
-            )
-            .font(.callout)
-            .foregroundStyle(.secondary)
-            .multilineTextAlignment(.center)
+            Text(headerSubtitle)
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+        }
+    }
+
+    private var headerSubtitle: String {
+        switch viewModel.screen {
+        case .setup(.scope) where !viewModel.hasChosenScope:
+            return "先选择录制范围，再逐步配置"
+        case .setup:
+            return "一步一项，随时可以跳过剩下的"
+        case .ready:
+            return "全屏或区域录制，含麦克风与系统音频，导出 MP4"
         }
     }
 
@@ -81,46 +84,131 @@ struct RecorderView: View {
         .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
     }
 
-    /// Step 1 only: the camera bubble is positioned inside this area, so nothing else unlocks
-    /// until the user picks full screen or finishes a region drag.
-    private var scopeChooserCard: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            stepLabel(1, title: "选择录制范围")
+    /// Doubles as progress and as navigation: a finished step can be revisited by clicking it.
+    private func stepIndicator(current: SetupStep) -> some View {
+        HStack(spacing: 4) {
+            ForEach(SetupStep.allCases) { step in
+                Button {
+                    viewModel.jump(to: step)
+                } label: {
+                    Text("\(step.number)")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(step == current ? Color.white : .secondary)
+                        .frame(width: 22, height: 22)
+                        .background(indicatorFill(for: step, current: current), in: Circle())
+                }
+                .buttonStyle(.plain)
+                .disabled(!viewModel.canJump(to: step))
+                .help(step.title)
 
-            Text("画中画会放在这个范围里，所以需要先定下来。")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-
-            Button {
-                viewModel.useFullScreen()
-            } label: {
-                Label("全屏", systemImage: "rectangle.dashed")
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 6)
+                if !step.isLast {
+                    Rectangle()
+                        .fill(.quaternary)
+                        .frame(height: 1)
+                }
             }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.large)
-
-            Button {
-                viewModel.selectRegion()
-            } label: {
-                Label("自定义区域…", systemImage: "crop")
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 6)
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.large)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(14)
-        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 10))
     }
 
-    private var scopeCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            stepLabel(1, title: "录制范围")
+    private func indicatorFill(for step: SetupStep, current: SetupStep) -> AnyShapeStyle {
+        if step == current {
+            return AnyShapeStyle(Color.accentColor)
+        }
+        return AnyShapeStyle(.quaternary)
+    }
 
+    private func navigation(for step: SetupStep) -> some View {
+        VStack(spacing: 8) {
+            HStack(spacing: 10) {
+                if !step.isFirst {
+                    Button {
+                        viewModel.goToPreviousStep()
+                    } label: {
+                        Text("上一步")
+                            .padding(.vertical, 6)
+                            .padding(.horizontal, 4)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.large)
+                }
+
+                Button {
+                    viewModel.goToNextStep()
+                } label: {
+                    Text(step.isLast ? "完成，去录制" : "下一步")
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 6)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+                .disabled(!viewModel.canLeaveCurrentStep)
+            }
+
+            if !step.isLast, viewModel.canLeaveCurrentStep {
+                Button("跳过剩下的，直接去录制") { viewModel.finishSetup() }
+                    .buttonStyle(.link)
+                    .font(.caption)
+            }
+        }
+    }
+
+    private var footer: some View {
+        Group {
+            if let url = viewModel.lastCaptionedVideoURL ?? viewModel.lastRecordingURL {
+                HStack(spacing: 8) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(.green)
+                    Text(url.lastPathComponent)
+                        .font(.caption)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Spacer()
+                    Button("在 Finder 中显示") { viewModel.revealLastRecording() }
+                        .buttonStyle(.link)
+                        .font(.caption)
+                }
+            } else {
+                Text("保存到 \(viewModel.recordingsDirectory.path)")
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    // MARK: - Steps
+
+    @ViewBuilder
+    private func stepCard(_ step: SetupStep) -> some View {
+        card {
+            HStack(alignment: .firstTextBaseline) {
+                Text(step.title)
+                    .font(.headline)
+                Spacer()
+                Text("第 \(step.number) / \(SetupStep.allCases.count) 步")
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+                    .monospacedDigit()
+            }
+
+            switch step {
+            case .scope: scopeStep
+            case .camera: cameraStep
+            case .zoom: zoomStep
+            case .audio: audioStep
+            case .subtitles: subtitleStep
+            }
+        }
+        .disabled(viewModel.phase != .idle)
+    }
+
+    /// The camera bubble is positioned inside the recorded area, so this is the one step that has
+    /// to be answered before the others make sense.
+    @ViewBuilder
+    private var scopeStep: some View {
+        if viewModel.hasChosenScope {
             Picker("分辨率", selection: $viewModel.settings.resolution) {
                 ForEach(ResolutionPreset.allCases) { preset in
                     Text(preset.displayName).tag(preset)
@@ -151,46 +239,61 @@ struct RecorderView: View {
                         .font(.caption)
                 }
             }
+        } else {
+            Text("画中画会放在这个范围里，所以需要先定下来。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            Button {
+                viewModel.useFullScreen()
+            } label: {
+                Label("全屏", systemImage: "rectangle.dashed")
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 6)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+
+            Button {
+                viewModel.selectRegion()
+            } label: {
+                Label("自定义区域…", systemImage: "crop")
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 6)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.large)
         }
-        .pickerStyle(.segmented)
-        .disabled(viewModel.phase != .idle)
-        .padding(14)
-        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 10))
     }
 
-    private var cameraCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            stepLabel(2, title: "摄像头画中画")
+    @ViewBuilder
+    private var cameraStep: some View {
+        Toggle(isOn: $viewModel.overlay.isEnabled) {
+            Label("启用画中画", systemImage: "person.crop.circle")
+        }
+        .toggleStyle(.switch)
+        .disabled(!viewModel.canConfigureCamera)
 
-            Toggle(isOn: $viewModel.overlay.isEnabled) {
-                Label("启用画中画", systemImage: "person.crop.circle")
-            }
-            .toggleStyle(.switch)
-            .disabled(!viewModel.canConfigureCamera)
-
-            if viewModel.cameraPermission == .denied {
-                HStack(spacing: 8) {
-                    Text("摄像头权限被拒绝")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Button("打开系统设置") { viewModel.openCameraSystemSettings() }
-                        .buttonStyle(.link)
-                        .font(.caption)
-                }
-            }
-
-            if viewModel.overlay.isEnabled {
-                Divider()
-                cameraControls
-            } else {
-                Text("开启后可拖动预览定位；停止录制后会自动关闭")
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
+        if viewModel.cameraPermission == .denied {
+            HStack(spacing: 8) {
+                Text("摄像头权限被拒绝")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Button("打开系统设置") { viewModel.openCameraSystemSettings() }
+                    .buttonStyle(.link)
+                    .font(.caption)
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(14)
-        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 10))
+
+        if viewModel.overlay.isEnabled {
+            Divider()
+            cameraControls
+        } else {
+            Text("开启后可拖动预览定位；停止录制后会自动关闭")
+                .font(.caption2)
+                .foregroundStyle(.tertiary)
+        }
     }
 
     private var cameraControls: some View {
@@ -237,14 +340,8 @@ struct RecorderView: View {
             .toggleStyle(.checkbox)
             .font(.callout)
 
-            lookSlider(
-                title: "美颜",
-                value: $viewModel.overlay.beautyAmount
-            )
-            lookSlider(
-                title: "打光",
-                value: $viewModel.overlay.lightingAmount
-            )
+            lookSlider(title: "美颜", value: $viewModel.overlay.beautyAmount)
+            lookSlider(title: "打光", value: $viewModel.overlay.lightingAmount)
         }
         .disabled(!viewModel.canEditOverlayStyle)
     }
@@ -263,39 +360,173 @@ struct RecorderView: View {
         }
     }
 
-    private var audioCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            stepLabel(3, title: "音频")
+    @ViewBuilder
+    private var zoomStep: some View {
+        Toggle(isOn: $viewModel.zoom.isEnabled) {
+            Label("跟随鼠标点击推近镜头", systemImage: "plus.magnifyingglass")
+        }
+        .toggleStyle(.switch)
 
-            Toggle(isOn: $viewModel.audio.captureMicrophone) {
-                Label("麦克风", systemImage: "mic.fill")
-            }
-            .toggleStyle(.switch)
-
-            Toggle(isOn: $viewModel.audio.captureSystemAudio) {
-                Label("系统音频", systemImage: "speaker.wave.2.fill")
-            }
-            .toggleStyle(.switch)
-
-            if viewModel.microphonePermission == .denied, viewModel.audio.captureMicrophone {
-                HStack(spacing: 8) {
-                    Text("麦克风权限被拒绝")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Button("打开系统设置") { viewModel.openMicrophoneSystemSettings() }
-                        .buttonStyle(.link)
-                        .font(.caption)
-                }
-            }
-
-            Text("请确认麦克风已打开；麦克风音量会略高于系统音")
+        if viewModel.zoom.isEnabled {
+            Divider()
+            zoomControls
+        } else {
+            Text("点一下推近到那里，再点一下回到全屏；不需要额外授权")
                 .font(.caption2)
                 .foregroundStyle(.tertiary)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(14)
-        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 10))
-        .disabled(viewModel.phase != .idle)
+    }
+
+    private var zoomControls: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            zoomSlider(
+                title: "倍数",
+                value: $viewModel.zoom.magnification,
+                range: ZoomFollowSettings.magnificationRange,
+                text: viewModel.zoom.magnificationText
+            )
+            zoomSlider(
+                title: "速度",
+                value: $viewModel.zoom.travelDuration,
+                range: ZoomFollowSettings.travelRange,
+                text: viewModel.zoom.travelDurationText
+            )
+
+            Toggle(isOn: $viewModel.zoom.returnsAutomatically) {
+                Text("超时也自动回到全屏")
+                    .font(.callout)
+            }
+            .toggleStyle(.checkbox)
+
+            if viewModel.zoom.returnsAutomatically {
+                zoomSlider(
+                    title: "超时",
+                    value: $viewModel.zoom.holdDuration,
+                    range: ZoomFollowSettings.holdRange,
+                    text: viewModel.zoom.holdDurationText
+                )
+            }
+
+            Text("放大期间按住拖动，镜头会跟着走。双击算一次操作，不会一推一退。放大效果直接写进视频，录完不能再关掉。")
+                .font(.caption2)
+                .foregroundStyle(.tertiary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func zoomSlider(
+        title: String,
+        value: Binding<Double>,
+        range: ClosedRange<Double>,
+        text: String
+    ) -> some View {
+        HStack {
+            Text(title)
+                .font(.callout)
+                .frame(width: 36, alignment: .leading)
+            Slider(value: value, in: range)
+            Text(text)
+                .font(.caption)
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+                .frame(width: 46, alignment: .trailing)
+        }
+    }
+
+    @ViewBuilder
+    private var audioStep: some View {
+        Toggle(isOn: $viewModel.audio.captureMicrophone) {
+            Label("麦克风", systemImage: "mic.fill")
+        }
+        .toggleStyle(.switch)
+
+        Toggle(isOn: $viewModel.audio.captureSystemAudio) {
+            Label("系统音频", systemImage: "speaker.wave.2.fill")
+        }
+        .toggleStyle(.switch)
+
+        if viewModel.microphonePermission == .denied, viewModel.audio.captureMicrophone {
+            HStack(spacing: 8) {
+                Text("麦克风权限被拒绝")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Button("打开系统设置") { viewModel.openMicrophoneSystemSettings() }
+                    .buttonStyle(.link)
+                    .font(.caption)
+            }
+        }
+
+        Text("请确认麦克风已打开；麦克风音量会略高于系统音")
+            .font(.caption2)
+            .foregroundStyle(.tertiary)
+    }
+
+    @ViewBuilder
+    private var subtitleStep: some View {
+        Toggle(isOn: $viewModel.autoGenerateSubtitles) {
+            Label("录完后自动生成", systemImage: "captions.bubble")
+        }
+        .toggleStyle(.switch)
+        .disabled(viewModel.isGeneratingSubtitles)
+
+        Text("根据解说人声识别字幕，导出 SRT，并烧录成带字幕视频。请打开麦克风、吐字清楚。请播放带「-字幕」后缀的文件（有字幕且保留原声音）。")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+
+        if viewModel.speechPermission == .denied {
+            HStack(spacing: 8) {
+                Text("语音识别权限被拒绝")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Button("打开系统设置") { viewModel.openSpeechSystemSettings() }
+                    .buttonStyle(.link)
+                    .font(.caption)
+            }
+        }
+    }
+
+    // MARK: - Ready to record
+
+    private var readyPanel: some View {
+        VStack(spacing: 16) {
+            card {
+                HStack {
+                    Text("当前设置")
+                        .font(.headline)
+                    Spacer()
+                    Button("调整") { viewModel.editSettings() }
+                        .buttonStyle(.link)
+                        .font(.caption)
+                        .disabled(viewModel.phase != .idle)
+                }
+
+                summaryRow("范围", viewModel.scopeSummary)
+                summaryRow("画中画", viewModel.cameraSummary)
+                summaryRow("放大", viewModel.zoomSummary)
+                summaryRow("音频", viewModel.audioSummary)
+                summaryRow("字幕", viewModel.subtitleSummary)
+            }
+
+            recordControl
+
+            if viewModel.isGeneratingSubtitles || viewModel.lastRecordingURL != nil {
+                card { subtitleResults }
+            }
+        }
+    }
+
+    private func summaryRow(_ title: String, _ value: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(title)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .frame(width: 44, alignment: .leading)
+            Text(value)
+                .font(.caption)
+                .monospacedDigit()
+            Spacer(minLength: 0)
+        }
     }
 
     private var recordControl: some View {
@@ -320,103 +551,59 @@ struct RecorderView: View {
         }
     }
 
-    private var subtitleCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Label("AI 字幕", systemImage: "captions.bubble")
-                .font(.headline)
+    @ViewBuilder
+    private var subtitleResults: some View {
+        Text("AI 字幕")
+            .font(.headline)
 
-            Text("根据录像里的人声自动生成字幕，导出 SRT，并烧录到新的视频文件。")
+        if viewModel.isGeneratingSubtitles {
+            ProgressView(value: viewModel.subtitleProgress)
+            Text(viewModel.subtitleStatusText ?? "处理中…")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-
-            if viewModel.speechPermission == .denied {
-                HStack(spacing: 8) {
-                    Text("语音识别权限被拒绝")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Button("打开系统设置") { viewModel.openSpeechSystemSettings() }
-                        .buttonStyle(.link)
-                        .font(.caption)
-                }
+        } else {
+            Button {
+                viewModel.generateSubtitlesForLastRecording()
+            } label: {
+                Label("生成字幕", systemImage: "sparkles")
+                    .frame(maxWidth: .infinity)
             }
+            .buttonStyle(.bordered)
+            .disabled(viewModel.phase != .idle)
 
-            if viewModel.isGeneratingSubtitles {
-                ProgressView(value: viewModel.subtitleProgress)
-                Text(viewModel.subtitleStatusText ?? "处理中…")
+            if let status = viewModel.subtitleStatusText {
+                Text(status)
                     .font(.caption)
                     .foregroundStyle(.secondary)
-            } else {
-                Button {
-                    viewModel.generateSubtitlesForLastRecording()
-                } label: {
-                    Label("生成字幕", systemImage: "sparkles")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(viewModel.phase != .idle)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
 
-                if let status = viewModel.subtitleStatusText {
-                    Text(status)
+            if viewModel.lastSubtitleURL != nil {
+                HStack(spacing: 12) {
+                    Button("显示 SRT") { viewModel.revealLastSubtitles() }
+                        .buttonStyle(.link)
                         .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-
-                if viewModel.lastSubtitleURL != nil {
-                    HStack(spacing: 12) {
-                        Button("显示 SRT") { viewModel.revealLastSubtitles() }
+                    if viewModel.lastCaptionedVideoURL != nil {
+                        Button("显示带字幕视频") { viewModel.revealLastRecording() }
                             .buttonStyle(.link)
                             .font(.caption)
-                        if viewModel.lastCaptionedVideoURL != nil {
-                            Button("显示带字幕视频") { viewModel.revealLastRecording() }
-                                .buttonStyle(.link)
-                                .font(.caption)
-                        }
                     }
                 }
             }
         }
+    }
+
+    // MARK: - Building blocks
+
+    private func card<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            content()
+        }
+        .pickerStyle(.segmented)
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(14)
         .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 10))
-    }
-
-    private var footer: some View {
-        Group {
-            if let url = viewModel.lastCaptionedVideoURL ?? viewModel.lastRecordingURL {
-                HStack(spacing: 8) {
-                    Image(systemName: "checkmark.circle.fill")
-                        .foregroundStyle(.green)
-                    Text(url.lastPathComponent)
-                        .font(.caption)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                    Spacer()
-                    Button("在 Finder 中显示") { viewModel.revealLastRecording() }
-                        .buttonStyle(.link)
-                        .font(.caption)
-                }
-            } else {
-                Text("保存到 \(viewModel.recordingsDirectory.path)")
-                    .font(.caption)
-                    .foregroundStyle(.tertiary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private func stepLabel(_ number: Int, title: String) -> some View {
-        HStack(spacing: 8) {
-            Text("\(number)")
-                .font(.caption.weight(.bold))
-                .foregroundStyle(.white)
-                .frame(width: 20, height: 20)
-                .background(Color.accentColor, in: Circle())
-            Text(title)
-                .font(.headline)
-        }
     }
 
     // MARK: - Derived state

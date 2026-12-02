@@ -112,17 +112,44 @@ cp Packaging/Info.plist "${APP_BUNDLE}/Contents/Info.plist"
 mv "${BUILD_DIR}/${EXECUTABLE_NAME}" "${APP_BUNDLE}/Contents/MacOS/${EXECUTABLE_NAME}"
 printf 'APPL????' >"${APP_BUNDLE}/Contents/PkgInfo"
 
+if [[ -f Packaging/PrivacyInfo.xcprivacy ]]; then
+	cp Packaging/PrivacyInfo.xcprivacy "${APP_BUNDLE}/Contents/Resources/PrivacyInfo.xcprivacy"
+fi
+
+if [[ -f Packaging/AppIcon.icns ]]; then
+	cp Packaging/AppIcon.icns "${APP_BUNDLE}/Contents/Resources/AppIcon.icns"
+elif [[ -f Packaging/AppIcon-1024.png ]]; then
+	echo "==> 生成 AppIcon.icns"
+	swiftc Scripts/make-app-icon.swift -o "${BUILD_DIR}/make-app-icon"
+	iconset_dir="${BUILD_DIR}/AppIcon.iconset"
+	rm -rf "$iconset_dir"
+	mkdir -p "$iconset_dir"
+	"${BUILD_DIR}/make-app-icon" "$(pwd)/Packaging/AppIcon-1024.png" "$iconset_dir"
+	(
+		cd "$iconset_dir"
+		for f in *at2x.png; do
+			mv "$f" "${f/at2x/@2x}"
+		done
+	)
+	iconutil -c icns "$iconset_dir" -o Packaging/AppIcon.icns
+	cp Packaging/AppIcon.icns "${APP_BUNDLE}/Contents/Resources/AppIcon.icns"
+	rm -rf "$iconset_dir"
+fi
+
 # macOS records TCC grants against the code signature's designated requirement. A certificate
 # yields a requirement bound to the certificate, which survives rebuilds; an ad-hoc signature
 # yields one bound to the executable's cdhash, so every rebuild looks like a different app and
 # Screen Recording has to be granted again.
-sign_arguments=(--force --identifier "$BUNDLE_IDENTIFIER")
+sign_arguments=(--force --identifier "$BUNDLE_IDENTIFIER" --options runtime)
+if [[ -f Packaging/DemoStudio.entitlements ]]; then
+	sign_arguments+=(--entitlements Packaging/DemoStudio.entitlements)
+fi
 if [[ -f "$SIGNING_KEYCHAIN" && -s "$SIGNING_PASSWORD_FILE" ]]; then
-	echo "==> 签名（本地签名身份，授权可跨编译保留）"
+	echo "==> 签名（本地签名身份 + App Sandbox entitlements）"
 	security unlock-keychain -p "$(cat "$SIGNING_PASSWORD_FILE")" "$SIGNING_KEYCHAIN"
 	sign_arguments+=(--sign "$SIGNING_IDENTITY" --keychain "$SIGNING_KEYCHAIN")
 else
-	echo "==> 签名（临时签名）"
+	echo "==> 签名（临时签名 + App Sandbox entitlements）"
 	echo "    注意：每次重新编译后都需要重新授权屏幕录制权限。"
 	echo "    运行 Scripts/create-signing-identity.sh 可以一次性解决。"
 	sign_arguments+=(--sign -)
@@ -131,6 +158,7 @@ fi
 codesign "${sign_arguments[@]}" "$APP_BUNDLE"
 codesign --verify --strict "$APP_BUNDLE"
 echo "    $(codesign -d -r- "$APP_BUNDLE" 2>&1 | grep designated)"
+echo "    entitlements: $(codesign -d --entitlements - "$APP_BUNDLE" 2>/dev/null | rg -c 'com.apple.security' || true) keys"
 
 if [[ "$should_install" -eq 0 ]]; then
 	echo "==> 完成: ${PROJECT_ROOT}/${APP_BUNDLE}"

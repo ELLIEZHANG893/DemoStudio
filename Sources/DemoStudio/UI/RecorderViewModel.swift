@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import Foundation
 
 @MainActor
@@ -10,6 +11,12 @@ final class RecorderViewModel: ObservableObject {
         case stopping
 
         var isBusy: Bool { self == .starting || self == .stopping }
+    }
+
+    enum Screen: Equatable {
+        case setup(SetupStep)
+        /// Configured: the timer, the record button, and whatever the last take produced.
+        case ready
     }
 
     /// Changing the region changes the recorded area, which the bubble is positioned against.
@@ -32,6 +39,9 @@ final class RecorderViewModel: ObservableObject {
     @Published private(set) var isGeneratingSubtitles = false
     @Published private(set) var subtitleProgress: Double = 0
     @Published private(set) var subtitleStatusText: String?
+    /// When on, a finished recording with microphone audio kicks off subtitle generation
+    /// without an extra click.
+    @Published var autoGenerateSubtitles = true
     @Published var errorMessage: String?
 
     /// One `didSet` handles everything the overlay can change: turning the camera on and off,
@@ -45,9 +55,15 @@ final class RecorderViewModel: ObservableObject {
         didSet { audioDidChange(from: oldValue) }
     }
 
+    /// Read once when recording starts, because the move is composited into the file rather than
+    /// applied afterwards.
+    @Published var zoom = ZoomFollowSettings.default
+
     /// The camera bubble is positioned inside the recorded area, so the area has to be chosen
     /// before the overlay can be configured. Starts undecided so the UI forces that order.
     @Published private(set) var hasChosenScope = false
+
+    @Published private(set) var screen: Screen = .setup(.scope)
 
     private let recorder = ScreenRecorder()
     private let camera = CameraCapture()
@@ -94,6 +110,78 @@ final class RecorderViewModel: ObservableObject {
     }
 
     var recordingsDirectory: URL { OutputLocation.directory }
+
+    // MARK: - Setup flow
+
+    /// Only the recording area is a prerequisite — everything after it has a usable default, so
+    /// the rest of the walkthrough can be skipped.
+    var canLeaveCurrentStep: Bool { hasChosenScope }
+
+    func canJump(to step: SetupStep) -> Bool {
+        hasChosenScope || step == .scope
+    }
+
+    func goToNextStep() {
+        guard case .setup(let step) = screen, canLeaveCurrentStep else { return }
+        screen = step.next.map(Screen.setup) ?? .ready
+    }
+
+    func goToPreviousStep() {
+        guard case .setup(let step) = screen, let previous = step.previous else { return }
+        screen = .setup(previous)
+    }
+
+    func jump(to step: SetupStep) {
+        guard canJump(to: step) else { return }
+        screen = .setup(step)
+    }
+
+    func finishSetup() {
+        guard canLeaveCurrentStep else { return }
+        screen = .ready
+    }
+
+    /// Settings are baked into the frames as they are written, so they can only be revisited
+    /// between takes.
+    func editSettings() {
+        guard phase == .idle else { return }
+        screen = .setup(.scope)
+    }
+
+    // MARK: - Setup summary
+
+    var scopeSummary: String {
+        [
+            settings.region?.displayName ?? "全屏",
+            settings.resolution.displayName,
+            settings.frameRate.displayName
+        ]
+        .joined(separator: " · ")
+    }
+
+    var cameraSummary: String {
+        guard overlay.isEnabled else { return "关闭" }
+        return "\(Int(overlay.size)) pt · \(overlay.shape.displayName)"
+    }
+
+    var zoomSummary: String {
+        guard zoom.isEnabled else { return "关闭" }
+        return "\(zoom.magnificationText) · 点击切换"
+    }
+
+    var audioSummary: String {
+        switch (audio.captureMicrophone, audio.captureSystemAudio) {
+        case (true, true): return "麦克风 + 系统音频"
+        case (true, false): return "仅麦克风"
+        case (false, true): return "仅系统音频"
+        case (false, false): return "静音"
+        }
+    }
+
+    var subtitleSummary: String {
+        guard autoGenerateSubtitles else { return "手动生成" }
+        return audio.captureMicrophone ? "录完自动生成" : "需要先打开麦克风"
+    }
 
     // MARK: - Permission
 
@@ -404,6 +492,7 @@ final class RecorderViewModel: ObservableObject {
                 _ = try await recorder.startRecording(
                     settings: settings,
                     overlay: overlay,
+                    zoom: zoom,
                     cameraFrame: overlay.isEnabled ? { [camera] in camera.newestPixelBuffer } : nil,
                     excludedWindowIDs: excludedWindowIDs,
                     audio: audio
@@ -420,6 +509,7 @@ final class RecorderViewModel: ObservableObject {
     private func stopRecording() {
         phase = .stopping
         stopTicking()
+        let shouldAutoSubtitle = autoGenerateSubtitles && audio.captureMicrophone
 
         Task {
             do {
@@ -434,6 +524,10 @@ final class RecorderViewModel: ObservableObject {
             elapsed = 0
             // The PiP is a recording aid, not a permanent desktop widget.
             dismissCameraOverlay()
+
+            if shouldAutoSubtitle, lastRecordingURL != nil {
+                generateSubtitlesForLastRecording()
+            }
         }
     }
 
@@ -450,7 +544,8 @@ final class RecorderViewModel: ObservableObject {
 
     /// Transcribes the latest recording, writes an SRT, and burns captions into a sibling MP4.
     func generateSubtitlesForLastRecording() {
-        guard let lastRecordingURL, !isGeneratingSubtitles, phase == .idle else { return }
+        guard let recordingURL = lastRecordingURL, !isGeneratingSubtitles else { return }
+        guard phase == .idle else { return }
 
         isGeneratingSubtitles = true
         subtitleProgress = 0
@@ -460,13 +555,20 @@ final class RecorderViewModel: ObservableObject {
         Task {
             guard await ensureSpeechPermission() else {
                 isGeneratingSubtitles = false
-                subtitleStatusText = nil
+                subtitleStatusText = "需要语音识别权限才能生成字幕"
                 return
             }
 
             do {
+                // Very short clips almost never contain usable speech.
+                let asset = AVURLAsset(url: recordingURL)
+                let seconds = CMTimeGetSeconds(try await asset.load(.duration))
+                if seconds < 1.5 {
+                    throw RecordingError.subtitleEmpty
+                }
+
                 subtitleStatusText = "正在识别语音…"
-                let result = try await SubtitleGenerator.generate(for: lastRecordingURL) { [weak self] value in
+                let result = try await SubtitleGenerator.generate(for: recordingURL) { [weak self] value in
                     Task { @MainActor in
                         self?.subtitleProgress = value
                         if value < 0.7 {
@@ -479,19 +581,16 @@ final class RecorderViewModel: ObservableObject {
                 lastSubtitleURL = result.srtURL
                 lastCaptionedVideoURL = result.captionedVideoURL
                 if let captioned = result.captionedVideoURL {
-                    subtitleStatusText = "已生成 \(result.segmentCount) 条字幕，并导出带字幕视频"
-                    _ = captioned
-                } else if let burnError = result.burnError {
-                    subtitleStatusText = "已生成 SRT（\(result.segmentCount) 条），但烧录视频失败"
-                    errorMessage = [
-                        RecordingError.subtitleBurnFailed(underlying: nil).errorDescription,
-                        (burnError as? LocalizedError)?.errorDescription ?? burnError.localizedDescription,
-                        "可用「显示 SRT」查看字幕文件，或用播放器加载外挂字幕。"
-                    ].compactMap { $0 }.joined(separator: "\n\n")
+                    subtitleStatusText =
+                        "已生成 \(result.segmentCount) 条字幕 → \(captioned.lastPathComponent)（请打开带「-字幕」的文件）"
+                } else if let burnError = result.burnErrorDescription {
+                    subtitleStatusText = "已生成 \(result.segmentCount) 条字幕（SRT）。烧录失败：\(burnError)"
                 } else {
                     subtitleStatusText = "已生成 \(result.segmentCount) 条字幕（SRT）"
                 }
                 subtitleProgress = 1
+                let reveal = result.captionedVideoURL ?? result.srtURL
+                NSWorkspace.shared.activateFileViewerSelecting([reveal])
             } catch {
                 subtitleStatusText = nil
                 present(error)

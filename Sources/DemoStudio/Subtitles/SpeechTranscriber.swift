@@ -2,25 +2,21 @@ import AVFoundation
 import Foundation
 import Speech
 
-/// Turns a finished recording's narration into timed subtitle cues via Apple's speech
-/// recognizer (on-device when available, otherwise network).
+/// Turns a finished recording's narration into timed subtitle cues via Apple Speech.
+///
+/// Uses short overlapping M4A chunks (Chinese URL recognition behaves better this way).
+/// No third-party CLI tools — App Store sandbox safe.
 final class SpeechTranscriber {
     private static let preferredLocaleIdentifiers = ["zh-CN", "zh-Hans", "en-US", "en-GB"]
 
-    private let chunkDuration: TimeInterval = 45
-    private let chunkOverlap: TimeInterval = 0.5
+    private let chunkDuration: TimeInterval = 12
+    private let chunkOverlap: TimeInterval = 1.0
     private let recognitionTimeout: TimeInterval = 90
 
     func transcribe(
         videoURL: URL,
         progress: @escaping @Sendable (Double) -> Void
     ) async throws -> [SubtitleSegment] {
-        let asset = AVURLAsset(url: videoURL)
-        let audioTracks = try await asset.loadTracks(withMediaType: .audio)
-        guard !audioTracks.isEmpty else {
-            throw RecordingError.subtitleEmpty
-        }
-
         guard let recognizer = Self.makeRecognizer() else {
             throw RecordingError.speechRecognizerUnavailable
         }
@@ -34,11 +30,16 @@ final class SpeechTranscriber {
         defer { try? FileManager.default.removeItem(at: workDirectory) }
 
         let fullAudioURL = workDirectory.appendingPathComponent("full.m4a")
-        try await AudioExtractor.extractM4A(from: videoURL, to: fullAudioURL)
+        try await AudioExtractor.prepareForRecognition(from: videoURL, to: fullAudioURL)
 
         let audioAsset = AVURLAsset(url: fullAudioURL)
         let duration = try await audioAsset.load(.duration)
-        let totalSeconds = max(0.1, CMTimeGetSeconds(duration))
+        let totalSeconds = CMTimeGetSeconds(duration)
+        guard totalSeconds.isFinite, totalSeconds > 0.15 else {
+            throw RecordingError.subtitleEmpty
+        }
+
+        progress(0.08)
 
         var words: [SubtitleSegment] = []
         var cursor: TimeInterval = 0
@@ -48,33 +49,39 @@ final class SpeechTranscriber {
             let end = min(cursor + chunkDuration, totalSeconds)
             let range = CMTimeRange(
                 start: CMTime(seconds: cursor, preferredTimescale: 600),
-                end: CMTime(seconds: end, preferredTimescale: 600)
+                duration: CMTime(seconds: end - cursor, preferredTimescale: 600)
             )
 
             let chunkURL = workDirectory.appendingPathComponent("chunk-\(chunkIndex).m4a")
-            try await AudioExtractor.extractM4A(from: videoURL, timeRange: range, to: chunkURL)
+            try await AudioExtractor.prepareChunkForRecognition(
+                from: fullAudioURL,
+                timeRange: range,
+                to: chunkURL
+            )
 
             let chunkWords = try await recognizeFile(
                 at: chunkURL,
                 recognizer: recognizer,
-                timeOffset: cursor
+                timeOffset: cursor,
+                chunkDuration: end - cursor
             )
             words.append(contentsOf: chunkWords)
 
             chunkIndex += 1
-            progress(min(0.95, end / totalSeconds))
+            let fraction = end / totalSeconds
+            progress(0.08 + min(0.85, fraction * 0.85))
 
-            if end >= totalSeconds { break }
-            cursor = end - chunkOverlap
+            if end >= totalSeconds - 0.01 { break }
+            cursor = max(0, end - chunkOverlap)
+            if cursor >= end { break }
         }
 
         progress(1)
-
         let cues = SubtitleFormatting.makeCues(from: dedupeOverlapping(words))
-        if !cues.isEmpty { return cues }
-
-        // Some locales return timing only on the full string; fall back to one cue per chunk.
-        return fallbackCues(from: words)
+        if cues.isEmpty {
+            throw RecordingError.subtitleEmpty
+        }
+        return cues
     }
 
     // MARK: - Recognition
@@ -82,104 +89,157 @@ final class SpeechTranscriber {
     private func recognizeFile(
         at url: URL,
         recognizer: SFSpeechRecognizer,
-        timeOffset: TimeInterval
+        timeOffset: TimeInterval,
+        chunkDuration: TimeInterval
     ) async throws -> [SubtitleSegment] {
+        do {
+            let network = try await runRecognition(
+                url: url,
+                recognizer: recognizer,
+                timeOffset: timeOffset,
+                chunkDuration: chunkDuration,
+                requireOnDevice: false
+            )
+            if !network.isEmpty {
+                return network
+            }
+        } catch {
+            // Fall through to on-device.
+        }
+
         if recognizer.supportsOnDeviceRecognition {
             do {
                 return try await runRecognition(
-                    at: url,
+                    url: url,
                     recognizer: recognizer,
                     timeOffset: timeOffset,
-                    requiresOnDevice: true
+                    chunkDuration: chunkDuration,
+                    requireOnDevice: true
                 )
-            } catch RecordingError.speechRecognitionFailed {
-                // On-device language packs are often missing even when supported.
+            } catch {
+                if Self.isBenignRecognitionError(error as NSError) {
+                    return []
+                }
+                throw error
             }
         }
 
-        return try await runRecognition(
-            at: url,
-            recognizer: recognizer,
-            timeOffset: timeOffset,
-            requiresOnDevice: false
-        )
+        return []
     }
 
     private func runRecognition(
-        at url: URL,
+        url: URL,
         recognizer: SFSpeechRecognizer,
         timeOffset: TimeInterval,
-        requiresOnDevice: Bool
+        chunkDuration: TimeInterval,
+        requireOnDevice: Bool
     ) async throws -> [SubtitleSegment] {
         let request = SFSpeechURLRecognitionRequest(url: url)
         request.shouldReportPartialResults = false
         request.taskHint = .dictation
-        request.requiresOnDeviceRecognition = requiresOnDevice
+        if #available(macOS 13.0, *) {
+            request.addsPunctuation = true
+        }
+        if requireOnDevice {
+            request.requiresOnDeviceRecognition = true
+        }
 
-        return try await withCheckedThrowingContinuation { continuation in
-            // The task MUST stay alive until the callback finishes; letting it deallocate
-            // cancels recognition immediately and the continuation never resumes.
-            let session = RecognitionSession()
-
-            session.timeout = Task {
-                try? await Task.sleep(for: .seconds(self.recognitionTimeout))
-                if session.finishIfNeeded({ continuation.resume(throwing: RecordingError.speechRecognitionFailed(underlying: nil)) }) {
-                    session.task?.cancel()
-                }
+        return try await withThrowingTaskGroup(of: [SubtitleSegment].self) { group in
+            group.addTask {
+                try await self.recognitionResult(
+                    request: request,
+                    recognizer: recognizer,
+                    timeOffset: timeOffset,
+                    chunkDuration: chunkDuration
+                )
+            }
+            group.addTask {
+                try await Task.sleep(nanoseconds: UInt64(self.recognitionTimeout * 1_000_000_000))
+                throw RecordingError.speechRecognitionFailed(underlying: nil)
             }
 
-            session.task = recognizer.recognitionTask(with: request) { result, error in
+            let first = try await group.next()!
+            group.cancelAll()
+            return first
+        }
+    }
+
+    private func recognitionResult(
+        request: SFSpeechURLRecognitionRequest,
+        recognizer: SFSpeechRecognizer,
+        timeOffset: TimeInterval,
+        chunkDuration: TimeInterval
+    ) async throws -> [SubtitleSegment] {
+        try await withCheckedThrowingContinuation { continuation in
+            let lock = NSLock()
+            var finished = false
+            let retainer = RecognitionTaskRetainer()
+
+            retainer.task = recognizer.recognitionTask(with: request) { result, error in
+                lock.lock()
+                defer { lock.unlock() }
+                if finished { return }
+
                 if let error {
                     let nsError = error as NSError
-                    // No speech in this chunk — skip rather than fail the whole export.
-                    if nsError.domain == "kAFAssistantErrorDomain", nsError.code == 1110 {
-                        _ = session.finishIfNeeded { continuation.resume(returning: []) }
+                    if Self.isBenignRecognitionError(nsError) {
+                        finished = true
+                        retainer.task = nil
+                        continuation.resume(returning: [])
                         return
                     }
-                    if nsError.domain == "kAFAssistantErrorDomain", nsError.code == 203 {
-                        _ = session.finishIfNeeded { continuation.resume(returning: []) }
-                        return
-                    }
-                    _ = session.finishIfNeeded {
-                        continuation.resume(throwing: RecordingError.speechRecognitionFailed(underlying: error))
-                    }
+                    finished = true
+                    retainer.task = nil
+                    continuation.resume(
+                        throwing: RecordingError.speechRecognitionFailed(underlying: error)
+                    )
                     return
                 }
 
-                guard let result else { return }
+                guard let result, result.isFinal else { return }
+                finished = true
+                retainer.task = nil
 
-                if result.isFinal {
-                    let segments = Self.segments(from: result, timeOffset: timeOffset)
-                    _ = session.finishIfNeeded { continuation.resume(returning: segments) }
+                let transcript = result.bestTranscription.formattedString
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                let timed = result.bestTranscription.segments.compactMap { segment -> SubtitleSegment? in
+                    let text = segment.substring.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !text.isEmpty else { return nil }
+                    let duration = segment.duration > 0.001 ? segment.duration : 0.12
+                    return SubtitleSegment(
+                        start: timeOffset + segment.timestamp,
+                        end: timeOffset + segment.timestamp + duration,
+                        text: text
+                    )
+                }
+
+                let timestampsUnusable = timed.isEmpty
+                    || timed.allSatisfy { $0.start <= timeOffset + 0.001 }
+                    || (timed.count > 1 && timed.map(\.start).allSatisfy { abs($0 - timed[0].start) < 0.02 })
+
+                if timestampsUnusable, !transcript.isEmpty {
+                    continuation.resume(
+                        returning: SubtitleFormatting.estimateCues(
+                            from: transcript,
+                            in: chunkDuration,
+                            offset: timeOffset
+                        )
+                    )
+                } else {
+                    continuation.resume(returning: timed)
                 }
             }
         }
     }
 
-    private static func segments(
-        from result: SFSpeechRecognitionResult,
-        timeOffset: TimeInterval
-    ) -> [SubtitleSegment] {
-        let timed = result.bestTranscription.segments.compactMap { segment -> SubtitleSegment? in
-            let text = segment.substring.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !text.isEmpty else { return nil }
-            return SubtitleSegment(
-                start: timeOffset + segment.timestamp,
-                end: timeOffset + segment.timestamp + max(segment.duration, 0.12),
-                text: text
-            )
+    private static func isBenignRecognitionError(_ error: NSError) -> Bool {
+        if error.domain == "kAFAssistantErrorDomain" {
+            return [1110, 1101, 1107, 203, 216, 301].contains(error.code)
         }
-        if !timed.isEmpty { return timed }
-
-        let fullText = result.bestTranscription.formattedString
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !fullText.isEmpty else { return [] }
-
-        return [SubtitleSegment(start: timeOffset, end: timeOffset + 3, text: fullText)]
-    }
-
-    private func fallbackCues(from words: [SubtitleSegment]) -> [SubtitleSegment] {
-        words.filter(\.isValid)
+        if error.domain == NSURLErrorDomain, error.code == NSURLErrorCancelled {
+            return true
+        }
+        return false
     }
 
     private func dedupeOverlapping(_ words: [SubtitleSegment]) -> [SubtitleSegment] {
@@ -187,7 +247,7 @@ final class SpeechTranscriber {
         var result: [SubtitleSegment] = []
         for word in sorted {
             if let last = result.last,
-               abs(last.start - word.start) < 0.12,
+               abs(last.start - word.start) < 0.15,
                last.text == word.text
             {
                 continue
@@ -209,22 +269,6 @@ final class SpeechTranscriber {
     }
 }
 
-// MARK: - Task lifetime
-
-private final class RecognitionSession: @unchecked Sendable {
+private final class RecognitionTaskRetainer: @unchecked Sendable {
     var task: SFSpeechRecognitionTask?
-    var timeout: Task<Void, Never>?
-    private let lock = NSLock()
-    private var finished = false
-
-    /// Returns true when this call wins the race to finish the continuation.
-    func finishIfNeeded(_ action: () -> Void) -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        guard !finished else { return false }
-        finished = true
-        timeout?.cancel()
-        action()
-        return true
-    }
 }

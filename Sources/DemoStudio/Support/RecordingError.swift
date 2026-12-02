@@ -102,8 +102,10 @@ enum RecordingError: LocalizedError {
             return "请在「系统设置 → 隐私与安全性 → 语音识别」中勾选 Demo Studio。"
         case .speechRecognizerUnavailable:
             return "请确认系统语言包已下载，或在网络可用时重试。"
+        case .speechRecognitionFailed:
+            return "识别超时或失败，请确认已授权语音识别，并在有网络时重试（首次可能需下载语言包）。"
         case .subtitleEmpty:
-            return "请确认录像里有人说话，且录制时打开了麦克风。"
+            return "请录制至少约 2 秒、并打开麦克风说几句话后再生成字幕。"
         default:
             return nil
         }

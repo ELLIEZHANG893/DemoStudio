@@ -25,7 +25,11 @@ final class ScreenRecorder: NSObject, @unchecked Sendable {
     /// Only set when compositing, because a plain pass-through can append the capture buffer
     /// directly and skip a colour conversion.
     private var pixelBufferAdaptor: AVAssetWriterInputPixelBufferAdaptor?
-    private var overlayRenderer: OverlayRenderer?
+    private var compositor: FrameCompositor?
+    /// Only set when the click zoom is on. Read on the sample queue, written to from the main
+    /// thread through its own lock.
+    private var zoomFollower: ZoomFollower?
+    private var clickMonitor: ClickMonitor?
     /// Pulled once per screen frame. A closure rather than a concrete camera keeps the recorder
     /// independent of how frames are produced, which is also what makes it testable.
     private var cameraFrameProvider: (() -> CVPixelBuffer?)?
@@ -45,12 +49,14 @@ final class ScreenRecorder: NSObject, @unchecked Sendable {
 
     /// - Parameters:
     ///   - cameraFrame: supplies the newest camera frame, or nil to record the screen alone.
+    ///   - zoom: whether the frame pushes in on mouse clicks, which is baked into the file.
     ///   - excludedWindowIDs: windows that must not appear in the recording, which is how the
     ///     on-screen camera bubble is kept from being captured twice.
     ///   - audio: which audio sources to mix into the file.
     func startRecording(
         settings: RecordingSettings,
         overlay: CameraOverlaySettings = .default,
+        zoom: ZoomFollowSettings = .default,
         cameraFrame: (() -> CVPixelBuffer?)? = nil,
         excludedWindowIDs: Set<CGWindowID> = [],
         audio: AudioCaptureSettings = .default
@@ -69,9 +75,12 @@ final class ScreenRecorder: NSObject, @unchecked Sendable {
         let excludedWindows = content.windows.filter { excludedWindowIDs.contains($0.windowID) }
         let filter = SCContentFilter(display: display, excludingWindows: excludedWindows)
 
-        // Everything downstream is expressed against the recorded area, which is the region
-        // when there is one and the whole display otherwise.
-        let areaSizeInPoints = settings.region?.rect.size ?? filter.contentRect.size
+        // Everything downstream is expressed against the recorded area, which is the region when
+        // there is one and the whole display otherwise. Only the main display is recorded and its
+        // AppKit frame starts at the origin, so a full-screen area is the content rect at (0, 0).
+        let areaRect = settings.region?.rect
+            ?? CGRect(origin: .zero, size: filter.contentRect.size)
+        let areaSizeInPoints = areaRect.size
         let scale = CGFloat(filter.pointPixelScale)
         let outputSize = settings.outputPixelSize(
             forNativePixelSize: CGSize(
@@ -79,7 +88,10 @@ final class ScreenRecorder: NSObject, @unchecked Sendable {
                 height: areaSizeInPoints.height * scale
             )
         )
-        let shouldComposite = overlay.isEnabled && cameraFrame != nil
+        // The zoom crops and rescales every frame, so it needs the same per-frame pass the
+        // camera bubble does even when there is no camera.
+        let hasCamera = overlay.isEnabled && cameraFrame != nil
+        let shouldComposite = hasCamera || zoom.isEnabled
 
         let url = try OutputLocation.makeRecordingURL()
         try prepareWriter(
@@ -91,12 +103,21 @@ final class ScreenRecorder: NSObject, @unchecked Sendable {
         )
 
         if shouldComposite {
-            overlayRenderer = OverlayRenderer(
+            compositor = FrameCompositor(
                 videoSize: outputSize,
                 areaSize: areaSizeInPoints,
-                settings: overlay
+                overlay: hasCamera ? overlay : nil
             )
+        }
+        if hasCamera {
             cameraFrameProvider = cameraFrame
+        }
+        if zoom.isEnabled {
+            zoomFollower = ZoomFollower(
+                videoSize: outputSize,
+                areaRect: areaRect,
+                settings: zoom
+            )
         }
 
         audioSettings = audio
@@ -153,6 +174,19 @@ final class ScreenRecorder: NSObject, @unchecked Sendable {
             throw error
         }
 
+        // Started only once capture is live, so a click made while the stream was still coming
+        // up cannot leave the very first frames already pushed in.
+        if let zoomFollower {
+            clickMonitor = await MainActor.run {
+                let monitor = ClickMonitor()
+                monitor.start(
+                    onPress: { zoomFollower.registerPress(atScreenPoint: $0) },
+                    onDrag: { zoomFollower.registerDrag(toScreenPoint: $0) }
+                )
+                return monitor
+            }
+        }
+
         self.stream = stream
         outputURL = url
         isRecording = true
@@ -169,6 +203,7 @@ final class ScreenRecorder: NSObject, @unchecked Sendable {
         // A failure here still leaves the already-written frames worth salvaging.
         try? await stream.stopCapture()
 
+        stopClickMonitoring()
         microphone?.stop()
         microphone = nil
 
@@ -357,10 +392,19 @@ final class ScreenRecorder: NSObject, @unchecked Sendable {
         audioInput = nil
         audioMixer = nil
         pixelBufferAdaptor = nil
-        overlayRenderer = nil
+        compositor = nil
+        zoomFollower = nil
         cameraFrameProvider = nil
         hasStartedSession = false
         sessionStartTime = .zero
+    }
+
+    /// The click polling would outlive a recording that ends by itself, so the stream failure
+    /// path comes through here too.
+    private func stopClickMonitoring() {
+        guard let monitor = clickMonitor else { return }
+        clickMonitor = nil
+        Task { @MainActor in monitor.stop() }
     }
 }
 
@@ -400,11 +444,11 @@ extension ScreenRecorder: SCStreamOutput {
             hasStartedSession = true
         }
 
-        if let overlayRenderer, let adaptor = pixelBufferAdaptor {
+        if let compositor, let adaptor = pixelBufferAdaptor {
             appendComposited(
                 sampleBuffer,
                 at: presentationTime,
-                renderer: overlayRenderer,
+                compositor: compositor,
                 adaptor: adaptor
             )
         } else {
@@ -425,7 +469,7 @@ extension ScreenRecorder: SCStreamOutput {
     private func appendComposited(
         _ sampleBuffer: CMSampleBuffer,
         at presentationTime: CMTime,
-        renderer: OverlayRenderer,
+        compositor: FrameCompositor,
         adaptor: AVAssetWriterInputPixelBufferAdaptor
     ) {
         guard let screenBuffer = CMSampleBufferGetImageBuffer(sampleBuffer),
@@ -437,9 +481,12 @@ extension ScreenRecorder: SCStreamOutput {
               let destination
         else { return }
 
-        renderer.render(
+        compositor.render(
             screen: screenBuffer,
             camera: cameraFrameProvider?(),
+            // Driven by the frame's own timestamp, so the move is paced by the recording rather
+            // than by how fast this queue happens to be running.
+            zoomCrop: zoomFollower?.cropRect(atFrameSeconds: presentationTime.seconds),
             into: destination
         )
         adaptor.append(destination, withPresentationTime: presentationTime)
@@ -464,6 +511,7 @@ extension ScreenRecorder: SCStreamOutput {
 
 extension ScreenRecorder: SCStreamDelegate {
     func stream(_ stream: SCStream, didStopWithError error: Error) {
+        stopClickMonitoring()
         onStreamFailure?(error)
     }
 }

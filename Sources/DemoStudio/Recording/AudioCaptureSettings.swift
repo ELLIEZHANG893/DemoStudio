@@ -10,9 +10,10 @@ struct AudioCaptureSettings: Equatable {
     var captureSystemAudio: Bool
 
     /// Applied when both sources are mixed, and also when the mic is alone.
-    static let microphoneGain: Float = 1.6
+    /// Kept high enough that narration survives system-audio ducking and Speech recognition.
+    static let microphoneGain: Float = 2.4
     /// Applied when both sources are mixed, and also when system audio is alone.
-    static let systemAudioGain: Float = 0.8
+    static let systemAudioGain: Float = 0.75
 
     static let sampleRate: Double = 48_000
     static let channelCount: Int = 2

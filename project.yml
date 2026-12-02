@@ -1,0 +1,48 @@
+name: DemoStudio
+options:
+  bundleIdPrefix: com.demostudio
+  deploymentTarget:
+    macOS: "14.0"
+  createIntermediateGroups: true
+  groupSortPosition: top
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MACOSX_DEPLOYMENT_TARGET: "14.0"
+    DEVELOPMENT_TEAM: ""
+configFiles:
+  Debug: Packaging/Config.xcconfig
+  Release: Packaging/Config.xcconfig
+targets:
+  DemoStudio:
+    type: application
+    platform: macOS
+    sources:
+      - path: Sources/DemoStudio
+        excludes:
+          - "**/.DS_Store"
+      - path: Packaging/PrivacyInfo.xcprivacy
+        buildPhase: resources
+      - path: Packaging/AppIcon.icns
+        buildPhase: resources
+        optional: true
+    settings:
+      base:
+        PRODUCT_NAME: DemoStudio
+        PRODUCT_BUNDLE_IDENTIFIER: com.demostudio.recorder
+        INFOPLIST_FILE: Packaging/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Packaging/DemoStudio.entitlements
+        GENERATE_INFOPLIST_FILE: NO
+        COMBINE_HIDPI_IMAGES: YES
+        LD_RUNPATH_SEARCH_PATHS: "@executable_path/../Frameworks"
+        SWIFT_STRICT_CONCURRENCY: minimal
+        ENABLE_HARDENED_RUNTIME: YES
+        CODE_SIGN_STYLE: Automatic
+    scheme:
+      build:
+        targets:
+          DemoStudio: all
+      archive:
+        config: Release
+      run:
+        config: Debug

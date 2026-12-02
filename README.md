@@ -2,7 +2,7 @@
 
 面向内容创作者的 macOS 原生录屏工具。当前进度：**Phase 4 — AI 字幕**。
 
-全屏或自定义区域录制，可叠加摄像头画中画，混入麦克风与系统音频，录完后可自动生成字幕，导出 H.264 + AAC MP4，保存到 `~/Movies/DemoStudio/`。
+全屏或自定义区域录制，可叠加摄像头画中画、跟随鼠标点击推近镜头，混入麦克风与系统音频，录完后可自动生成字幕，导出 H.264 + AAC MP4，保存到 `~/Movies/DemoStudio/`。
 
 ## 环境要求
 
@@ -10,6 +10,8 @@
 - Xcode 或 Command Line Tools
 
 ## 构建与安装
+
+> **要上架 Mac App Store？** 见 [docs/APP_STORE.md](docs/APP_STORE.md)。用 Xcode Archive，不要只用下面的本地自签安装脚本。
 
 首次准备本地签名身份（只需一次，见下文「为什么需要签名身份」）：
 
@@ -23,7 +25,7 @@
 ./Scripts/build-app.sh
 ```
 
-编译 release 版本，组装 `DemoStudio.app`，签名，然后安装到 `/Applications`（不可写时退回 `~/Applications`）。
+编译 release 版本，组装 `DemoStudio.app`，带 App Sandbox entitlements 签名，然后安装到 `/Applications`（不可写时退回 `~/Applications`）。
 
 常用选项：
 
@@ -32,6 +34,15 @@
 ./Scripts/build-app.sh --no-install   # 只生成 build/DemoStudio.app
 ./Scripts/build-app.sh --universal    # arm64 + x86_64 通用二进制
 ```
+
+### 用 Xcode 打开（App Store / 正式签名）
+
+```bash
+./Scripts/generate-xcodeproj.sh
+open DemoStudio.xcodeproj
+```
+
+在 `Packaging/Config.xcconfig` 填入 `DEVELOPMENT_TEAM` 后即可 Archive 上传。
 
 ## 首次运行需要授权
 
@@ -77,6 +88,14 @@ tccutil reset Camera com.demostudio.recorder
 tccutil reset Microphone com.demostudio.recorder
 ```
 
+## 界面流程
+
+设置分 5 步走，一屏一件事：录制范围 → 摄像头画中画 → 点击放大跟随 → 音频 → AI 字幕，最后进入录制页。顶部的圆点既是进度也是导航，点已完成的步骤可以直接跳回去；只有第 1 步是必答的（画中画要以录制范围为参照），所以从第 2 步起随时可以「跳过剩下的，直接去录制」。
+
+录制页只放三样东西：当前设置摘要（带「调整」入口）、计时器和录制按钮，录完后再多一块字幕结果。录制期间设置入口禁用——参数在写帧时就烧进画面了，中途改会让预览和成片不一致。
+
+之所以不是一个长表单：窗口用的是 `.windowResizability(.contentSize)`，高度跟着内容走，既不能缩放也不能滚动。所有设置堆在一页时，窗口会长到 1000 pt 以上，在 900 pt 高的屏幕上录制按钮直接掉到屏幕外，点不到。现在最高的一步（画中画全展开）约 620 pt，留了足够余量。
+
 ## 音频
 
 麦克风与系统音频默认都开。两者会混进同一条 AAC 音轨，麦克风增益略高（约 1.25×），系统音略低（约 0.85×），方便解说盖过背景声。
@@ -86,14 +105,16 @@ tccutil reset Microphone com.demostudio.recorder
 
 ## AI 字幕
 
-录制完成后会出现「生成字幕」按钮。流程是：
+设置的第 5 步是「AI 字幕」。默认开启「录完后自动生成」：只要录制时打开了麦克风，停止录制后会自动识别。
+
+流程：
 
 1. 从 MP4 抽出音轨
-2. 用系统语音识别（优先中文，支持设备端识别）按约 50 秒分段转写
+2. 用系统语音识别（优先中文，设备端失败则回退网络）分段转写
 3. 写成同名 `.srt`
-4. 再烧录成 `原文件名.字幕.mp4`
+4. 再烧录成 `原文件名-字幕.mp4`
 
-识别依赖录像里的人声，录制时请打开麦克风。精度取决于系统语音识别，不是云端大模型。
+也可手动点「重新生成字幕」。识别依赖人声，录像请尽量超过 2 秒。
 
 ## 录制范围
 
@@ -134,7 +155,35 @@ tccutil reset Microphone com.demostudio.recorder
 
 摄像头画面在录制过程中就被合成进每一帧，而不是分轨录制、导出时再合成。代价是画中画的位置和尺寸固定在成品里，事后改不了。
 
-这样取舍是因为合成逻辑本身与合成时机是解耦的：`OverlayRenderer` 只负责「把摄像头帧画到屏幕帧上」，`ScreenRecorder` 通过一个取帧闭包拿摄像头数据，并不知道数据从哪来。等编辑器阶段需要「录完再调整画中画」时，改动是给 `CameraCapture` 加一个独立的 `AVAssetWriter`、把 `OverlayRenderer` 挪到导出流程里复用，属于增量扩展而非重写。
+这样取舍是因为合成逻辑本身与合成时机是解耦的：`FrameCompositor` 只负责「把一帧画成最终样子」，`ScreenRecorder` 通过一个取帧闭包拿摄像头数据，并不知道数据从哪来。等编辑器阶段需要「录完再调整画中画」时，改动是给 `CameraCapture` 加一个独立的 `AVAssetWriter`、把 `FrameCompositor` 挪到导出流程里复用，属于增量扩展而非重写。
+
+## 点击放大跟随
+
+在设置的第 3 步打开「跟随鼠标点击推近镜头」后，录制时**点一下推近到那里，再点一下回到全屏**——镜头进出由点击控制，不靠计时器。可调项：
+
+| 设置 | 取值 | 含义 |
+| --- | --- | --- |
+| 倍数 | 1.2 - 4× | 2× 表示只取画面正中一半宽高的区域 |
+| 速度 | 0.15 - 1.5 s | 一次推近或平移大致走多久 |
+| 超时也自动回到全屏 | 默认关 | 兜底用，开启后可设 1 - 15 s |
+
+放大期间按住拖动，镜头会跟着走，所以拖窗口、划选文字都能被跟上。点在录制范围之外的位置会被忽略——那块内容本来就不在成片里，追过去只会把镜头顶到边上。
+
+双击算一次操作。双击的第二下按「拖动」上报而不是「点击」，否则打开文件夹、双击选词这种动作会让镜头一推一退地抽一下。判定阈值直接取系统的 `NSEvent.doubleClickInterval`。
+
+默认不自动拉回，是因为计时器在讲解中途突然拉远比多点一下更糟；需要兜底的话再打开那个勾选框。
+
+实现上每帧只是换了个取景框：`ZoomFollower` 根据点击算出一个裁切矩形，`FrameCompositor` 把它放大填满整帧。缩放只作用于屏幕画面，画中画是叠加层，尺寸和位置不受影响。镜头运动用指数趋近（`1 - exp(-Δt/τ)`）而不是固定时长的关键帧动画：它天然帧率无关，而且中途改目标不需要额外记账，这正是「还没推到位就去改目标」不会出问题的原因。时间基准取每帧自己的 PTS 而不是墙上时钟，掉帧也不会让运动变形。
+
+「该不该推近」和「推到哪了」是分开的两个量：点击只翻转前者（`isPushedIn`），后者去追它。这样点击处理里不需要知道当前动画进行到哪一步。
+
+### 为什么不用全局事件监听
+
+识别点击靠的是轮询鼠标按键状态（`NSEvent.pressedMouseButtons`，120 Hz），不是 `NSEvent.addGlobalMonitorForEvents`。全局事件监听需要「辅助功能」权限，而 App Sandbox 明确禁止；按键状态和光标位置属于设备状态，无需任何 TCC 授权。代价是理论上可能漏掉极短的点击，但 8 ms 的轮询间隔比任何真实点击都短。
+
+轮询拿到的是「按键此刻是否按下」，所以 `ClickMonitor` 自己做边沿检测：只有从松开变成按下才算一次点击，之后每次轮询都算拖动。少了这一步，一次点击会被当成十几次，镜头会疯狂开关。
+
+跟画中画一样，放大是录制时就烧进文件的，事后关不掉。
 
 ## 为什么不用 SwiftPM 构建
 
@@ -150,7 +199,8 @@ tccutil reset Microphone com.demostudio.recorder
 Sources/DemoStudio/
 ├── App/DemoStudioApp.swift            # @main，窗口场景与激活策略
 ├── Composition/
-│   └── OverlayRenderer.swift          # Core Image 逐帧合成画中画
+│   ├── FrameCompositor.swift          # Core Image 逐帧合成：裁切放大 + 画中画
+│   └── ZoomFollower.swift             # 点击 → 裁切矩形的镜头运动
 ├── Recording/
 │   ├── ScreenRecorder.swift           # SCStream + AVAssetWriter 录制核心
 │   ├── RecordingSettings.swift        # 分辨率、帧率、录制区域
@@ -160,6 +210,8 @@ Sources/DemoStudio/
 │   ├── MicrophoneCapture.swift        # AVAudioEngine 麦克风环形缓冲
 │   ├── CameraCapture.swift            # AVCaptureSession 取帧
 │   ├── CameraOverlaySettings.swift    # 画中画几何与样式
+│   ├── ZoomFollowSettings.swift       # 点击放大的倍数、保持与速度
+│   ├── ClickMonitor.swift             # 无需授权的鼠标按键轮询
 │   ├── ScreenPermission.swift         # 屏幕录制 TCC 权限
 │   ├── CameraPermission.swift         # 摄像头 TCC 权限
 │   └── MicrophonePermission.swift     # 麦克风 TCC 权限
@@ -167,15 +219,16 @@ Sources/DemoStudio/
 │   ├── OutputLocation.swift           # 输出路径与文件命名
 │   └── RecordingError.swift
 └── UI/
-    ├── RecorderView.swift
+    ├── RecorderView.swift              # 分步向导 + 录制页
     ├── RecorderViewModel.swift
+    ├── SetupStep.swift                 # 设置步骤的顺序与标题
     ├── CameraBubbleWindow.swift       # 置顶悬浮预览，支持拖动
     └── RegionSelectionController.swift # 区域框选遮罩
 ```
 
 录制走 `SCStream` + `AVAssetWriter` 而不是 macOS 15 的 `SCRecordingOutput`，因为需要逐帧介入以叠加摄像头画面、混入音频轨。
 
-没开摄像头时，采集到的样本缓冲直接交给 writer，跳过一次色彩空间转换；开了摄像头才走 `AVAssetWriterInputPixelBufferAdaptor` 的合成路径。遮罩、描边、阴影只依赖设置与画面尺寸，在录制开始时一次性生成，每帧只做裁切、遮罩混合和两次叠加。
+摄像头和点击放大都关掉时，采集到的样本缓冲直接交给 writer，跳过一次色彩空间转换；任一项打开才走 `AVAssetWriterInputPixelBufferAdaptor` 的合成路径。遮罩、描边、阴影只依赖设置与画面尺寸，在录制开始时一次性生成，每帧只做裁切、遮罩混合和两次叠加。
 
 ## 开发路线
 
@@ -186,5 +239,6 @@ Sources/DemoStudio/
 | — | 区域录制、画中画自由拖动 | 完成（提前实现） |
 | Phase 3 | 麦克风与系统音频 | 完成 |
 | Phase 4 | AI 字幕 | 完成 |
+| — | 点击放大跟随 | 完成（提前实现） |
 | Phase 5 | AI 剪辑（静音/口癖/重复句） | 待开始 |
 | Phase 6 | 社交平台导出预设 | 待开始 |

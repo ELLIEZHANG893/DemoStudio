@@ -8,8 +8,8 @@ import Foundation
 /// and cursor position are plain device state and need no TCC grant at all, so the zoom works on
 /// a sandboxed, App Store build without asking the user for anything.
 ///
-/// A press and a drag have to be told apart because a press toggles the zoom: reporting every
-/// poll as a press would flip it a dozen times per click.
+/// A press and a drag have to be told apart so a held button follows the pointer without creating
+/// a stream of repeated click events.
 @MainActor
 final class ClickMonitor {
     /// Polling faster than the shortest realistic click, and well under one frame at 60 fps, so
@@ -20,7 +20,6 @@ final class ClickMonitor {
     private var onPress: ((CGPoint) -> Void)?
     private var onDrag: ((CGPoint) -> Void)?
     private var isPressed = false
-    private var previousPressTime: TimeInterval?
 
     /// - Parameters:
     ///   - onPress: a button went down.
@@ -55,7 +54,6 @@ final class ClickMonitor {
         onPress = nil
         onDrag = nil
         isPressed = false
-        previousPressTime = nil
     }
 
     private func poll() {
@@ -68,21 +66,11 @@ final class ClickMonitor {
         let location = NSEvent.mouseLocation
         guard !isOwnWindow(at: location) else { return }
 
-        guard !wasDown, !isDoubleClick() else {
+        if wasDown {
             onDrag?(location)
-            return
+        } else {
+            onPress?(location)
         }
-        onPress?(location)
-    }
-
-    /// Opening a file or selecting a word is one intent, not two, so the tail of a multi-click is
-    /// reported as a drag: it still carries the camera along, but it does not toggle the zoom
-    /// straight back off again.
-    private func isDoubleClick() -> Bool {
-        let now = ProcessInfo.processInfo.systemUptime
-        defer { previousPressTime = now }
-        guard let previousPressTime else { return false }
-        return now - previousPressTime < NSEvent.doubleClickInterval
     }
 
     /// Reaching for Demo Studio's own window — the stop button, most obviously — should not drag

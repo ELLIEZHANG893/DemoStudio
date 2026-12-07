@@ -109,6 +109,10 @@ fi
 echo "==> 组装 ${APP_BUNDLE}"
 mkdir -p "${APP_BUNDLE}/Contents/MacOS" "${APP_BUNDLE}/Contents/Resources"
 cp Packaging/Info.plist "${APP_BUNDLE}/Contents/Info.plist"
+version="${DEMO_STUDIO_VERSION:-0.3.0}"
+build_number="${DEMO_STUDIO_BUILD_NUMBER:-1}"
+/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${version}" "${APP_BUNDLE}/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${build_number}" "${APP_BUNDLE}/Contents/Info.plist"
 mv "${BUILD_DIR}/${EXECUTABLE_NAME}" "${APP_BUNDLE}/Contents/MacOS/${EXECUTABLE_NAME}"
 printf 'APPL????' >"${APP_BUNDLE}/Contents/PkgInfo"
 

@@ -15,9 +15,10 @@ final class SpeechTranscriber {
 
     func transcribe(
         videoURL: URL,
+        language: SubtitleLanguage = .automatic,
         progress: @escaping @Sendable (Double) -> Void
     ) async throws -> [SubtitleSegment] {
-        guard let recognizer = Self.makeRecognizer() else {
+        guard let recognizer = Self.makeRecognizer(language: language) else {
             throw RecordingError.speechRecognizerUnavailable
         }
         guard recognizer.isAvailable else {
@@ -257,8 +258,21 @@ final class SpeechTranscriber {
         return result
     }
 
-    private static func makeRecognizer() -> SFSpeechRecognizer? {
-        for identifier in preferredLocaleIdentifiers {
+    private static func makeRecognizer(language: SubtitleLanguage) -> SFSpeechRecognizer? {
+        let identifiers: [String]
+        if let selected = language.localeIdentifier {
+            identifiers = [selected]
+        } else {
+            let systemLanguage = Locale.current.language.languageCode?.identifier
+            let systemPreference: String?
+            switch systemLanguage {
+            case "zh": systemPreference = "zh-CN"
+            case "en": systemPreference = Locale.current.identifier
+            default: systemPreference = nil
+            }
+            identifiers = ([systemPreference].compactMap { $0 } + preferredLocaleIdentifiers)
+        }
+        for identifier in identifiers {
             if let recognizer = SFSpeechRecognizer(locale: Locale(identifier: identifier)),
                recognizer.isAvailable
             {

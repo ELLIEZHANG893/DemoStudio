@@ -14,8 +14,7 @@ struct ZoomFollowSettings: Equatable {
     var isEnabled: Bool
     /// How much closer the camera gets. 2 crops to half the frame's width and height.
     var magnification: Double
-    /// Whether the camera also pulls back out on its own. Clicking again always does it; this is
-    /// the safety net for forgetting to.
+    /// Whether the camera pulls back out after a period without another click.
     var returnsAutomatically: Bool
     /// How long the camera waits for another click before pulling out by itself. Only used when
     /// `returnsAutomatically` is on.
@@ -24,14 +23,13 @@ struct ZoomFollowSettings: Equatable {
     /// target, so this is the time to cover most of the distance rather than a hard cut-off.
     var travelDuration: TimeInterval
 
-    /// Off by default: it rewrites what the recording looks like, which should be a decision
-    /// rather than a surprise. The camera also stays where it was put until it is clicked out
-    /// again, because a timer firing mid-sentence is worse than one extra click.
+    /// Automatic zoom is on by default. Each click moves the focus to that point and refreshes the
+    /// hold timer; the presenter can still turn it off for a particular recording.
     static let `default` = ZoomFollowSettings(
-        isEnabled: false,
-        magnification: 2,
-        returnsAutomatically: false,
-        holdDuration: 6,
+        isEnabled: true,
+        magnification: 1.6,
+        returnsAutomatically: true,
+        holdDuration: 1.8,
         travelDuration: 0.55
     )
 

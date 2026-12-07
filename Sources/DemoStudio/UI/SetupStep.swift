@@ -6,6 +6,7 @@ import Foundation
 /// page grows the window past the bottom of the display and puts the record button out of reach.
 enum SetupStep: Int, CaseIterable, Identifiable {
     case scope
+    case background
     case camera
     case zoom
     case audio
@@ -19,6 +20,7 @@ enum SetupStep: Int, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .scope: return "录制范围"
+        case .background: return "画面背景"
         case .camera: return "摄像头画中画"
         case .zoom: return "点击放大跟随"
         case .audio: return "音频"

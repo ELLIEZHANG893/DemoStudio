@@ -3,6 +3,7 @@ import Foundation
 enum RecordingError: LocalizedError {
     case permissionDenied
     case noDisplayAvailable
+    case noWindowAvailable
     case writerSetupFailed(underlying: Error?)
     case writerFinishFailed(underlying: Error?)
     case noFramesCaptured
@@ -28,6 +29,8 @@ enum RecordingError: LocalizedError {
             return "没有屏幕录制权限"
         case .noDisplayAvailable:
             return "找不到可录制的显示器"
+        case .noWindowAvailable:
+            return "找不到可录制的应用窗口"
         case .writerSetupFailed:
             return "无法创建视频文件"
         case .writerFinishFailed:

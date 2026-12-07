@@ -38,6 +38,18 @@ struct RecorderView: View {
         } message: {
             Text(viewModel.errorMessage ?? "")
         }
+        .sheet(isPresented: $viewModel.isWindowPickerPresented) {
+            windowPicker
+        }
+        .sheet(isPresented: $viewModel.isEditorPresented) {
+            if let recordingURL = viewModel.lastRecordingURL {
+                VideoEditorView(
+                    recordingURL: recordingURL,
+                    autoTranscribe: viewModel.autoGenerateSubtitles
+                        && (viewModel.audio.captureMicrophone || viewModel.audio.captureSystemAudio)
+                )
+            }
+        }
     }
 
     // MARK: - Chrome
@@ -110,6 +122,7 @@ struct RecorderView: View {
     private func stepIcon(_ step: SetupStep) -> String {
         switch step {
         case .scope: return "rectangle.dashed"
+        case .background: return "photo"
         case .camera: return "video"
         case .zoom: return "plus.magnifyingglass"
         case .audio: return "waveform"
@@ -120,6 +133,7 @@ struct RecorderView: View {
     private func stepLabel(_ step: SetupStep) -> String {
         switch step {
         case .scope: return "画面"
+        case .background: return "背景"
         case .camera: return "摄像头"
         case .zoom: return "缩放"
         case .audio: return "声音"
@@ -165,7 +179,7 @@ struct RecorderView: View {
 
     private var footer: some View {
         Group {
-            if let url = viewModel.lastCaptionedVideoURL ?? viewModel.lastRecordingURL {
+            if let url = viewModel.lastRecordingURL {
                 HStack(spacing: 8) {
                     Image(systemName: "checkmark.circle.fill")
                         .foregroundStyle(.green)
@@ -210,6 +224,7 @@ struct RecorderView: View {
 
             switch step {
             case .scope: scopeStep
+            case .background: backgroundStep
             case .camera: cameraStep
             case .zoom: zoomStep
             case .audio: audioStep
@@ -239,17 +254,24 @@ struct RecorderView: View {
             Picker("范围", selection: scopeBinding) {
                 Text("全屏").tag(RecordingScope.fullScreen)
                 Text("自定义区域").tag(RecordingScope.region)
+                Text("应用窗口").tag(RecordingScope.window)
             }
 
             if let regionName = viewModel.regionDisplayName {
                 HStack(spacing: 8) {
-                    Image(systemName: "crop")
+                    Image(systemName: viewModel.settings.window == nil ? "crop" : "macwindow")
                         .foregroundStyle(.secondary)
                     Text(regionName)
                         .font(.caption)
                         .monospacedDigit()
                     Spacer()
-                    Button("重新选择") { viewModel.selectRegion() }
+                    Button("重新选择") {
+                        if viewModel.settings.window == nil {
+                            viewModel.selectRegion()
+                        } else {
+                            viewModel.selectWindow()
+                        }
+                    }
                         .buttonStyle(.link)
                         .font(.caption)
                 }
@@ -259,9 +281,12 @@ struct RecorderView: View {
                 .font(.callout)
                 .foregroundStyle(.secondary)
 
-            HStack(spacing: 12) {
+            HStack(spacing: 8) {
                 scopeOption(title: "整个屏幕", detail: "完整展示操作过程", icon: "display") {
                     viewModel.useFullScreen()
+                }
+                scopeOption(title: "应用窗口", detail: "只录指定页面", icon: "macwindow") {
+                    viewModel.selectWindow()
                 }
                 scopeOption(title: "自定义区域", detail: "只聚焦需要的内容", icon: "viewfinder") {
                     viewModel.selectRegion()
@@ -271,6 +296,35 @@ struct RecorderView: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
+    }
+
+    private var windowPicker: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("选择要录制的窗口")
+                .font(.headline)
+            List(viewModel.availableWindows) { window in
+                Button {
+                    viewModel.useWindow(window)
+                    viewModel.isWindowPickerPresented = false
+                } label: {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(window.title).lineLimit(1)
+                        Text(window.applicationName)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.vertical, 3)
+                }
+                .buttonStyle(.plain)
+            }
+            HStack {
+                Spacer()
+                Button("取消") { viewModel.isWindowPickerPresented = false }
+            }
+        }
+        .padding(18)
+        .frame(width: 430, height: 380)
     }
 
     private func scopeOption(title: String, detail: String, icon: String,
@@ -291,6 +345,44 @@ struct RecorderView: View {
             .contentShape(RoundedRectangle(cornerRadius: 12))
         }
         .buttonStyle(.plain)
+    }
+
+    private var backgroundStep: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Toggle("美化录制背景", isOn: $viewModel.background.isEnabled)
+                .toggleStyle(.switch)
+
+            if viewModel.background.isEnabled {
+                Picker("默认背景", selection: $viewModel.background.preset) {
+                    ForEach(BackgroundPreset.allCases) { preset in
+                        Text(preset.displayName).tag(preset)
+                    }
+                }
+
+                if viewModel.background.preset == .custom {
+                    HStack(spacing: 8) {
+                        Text(viewModel.background.customImagePath.map(URL.init(fileURLWithPath:).lastPathComponent)
+                             ?? "尚未选择图片")
+                            .font(.caption)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Spacer()
+                        Button("选择图片…") { viewModel.chooseCustomBackground() }
+                            .buttonStyle(.link)
+                    }
+                } else {
+                    Text("背景会默认套用在录制画布上；选择窗口或区域可减少杂乱桌面入镜。")
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            } else {
+                Text("关闭后，录制内容会直接放在深色横屏画布上。")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
     }
 
     @ViewBuilder
@@ -397,7 +489,7 @@ struct RecorderView: View {
             Divider()
             zoomControls
         } else {
-            Text("点一下推近到那里，再点一下回到全屏；不需要额外授权")
+            Text("大多数点击都会自动聚焦，实时预览会显示缩放后的画面")
                 .font(.caption2)
                 .foregroundStyle(.tertiary)
         }
@@ -433,7 +525,7 @@ struct RecorderView: View {
                 )
             }
 
-            Text("放大期间按住拖动，镜头会跟着走。双击算一次操作，不会一推一退。放大效果直接写进视频，录完不能再关掉。")
+            Text("每次点击都会更新焦点；一段时间没有新点击时，镜头会平滑回到全屏。录制画面预览会同步显示效果。")
                 .font(.caption2)
                 .foregroundStyle(.tertiary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -493,9 +585,8 @@ struct RecorderView: View {
             Label("录完后自动生成", systemImage: "captions.bubble")
         }
         .toggleStyle(.switch)
-        .disabled(viewModel.isGeneratingSubtitles)
 
-        Text("根据解说人声识别字幕，导出 SRT，并烧录成带字幕视频。请打开麦克风、吐字清楚。请播放带「-字幕」后缀的文件（有字幕且保留原声音）。")
+        Text("停止录制后进入剪辑页，自动识别讲解并生成可修改的时间轴字幕。你可以调整字幕、裁剪片段、补录摄像头讲解，再导出 MP4。")
             .font(.caption)
             .foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
@@ -528,6 +619,7 @@ struct RecorderView: View {
                 }
 
                 summaryRow("范围", viewModel.scopeSummary)
+                summaryRow("背景", viewModel.backgroundSummary)
                 summaryRow("画中画", viewModel.cameraSummary)
                 summaryRow("放大", viewModel.zoomSummary)
                 summaryRow("音频", viewModel.audioSummary)
@@ -536,7 +628,7 @@ struct RecorderView: View {
 
             recordControl
 
-            if viewModel.isGeneratingSubtitles || viewModel.lastRecordingURL != nil {
+            if viewModel.lastRecordingURL != nil {
                 card { subtitleResults }
             }
         }
@@ -579,44 +671,20 @@ struct RecorderView: View {
 
     @ViewBuilder
     private var subtitleResults: some View {
-        Text("AI 字幕")
-            .font(.headline)
-
-        if viewModel.isGeneratingSubtitles {
-            ProgressView(value: viewModel.subtitleProgress)
-            Text(viewModel.subtitleStatusText ?? "处理中…")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-        } else {
+        HStack {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("录制已保存").font(.headline)
+                Text(viewModel.lastRecordingURL?.lastPathComponent ?? "MP4")
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+            Spacer()
             Button {
-                viewModel.generateSubtitlesForLastRecording()
+                viewModel.openEditor()
             } label: {
-                Label("生成字幕", systemImage: "sparkles")
-                    .frame(maxWidth: .infinity)
+                Label("打开剪辑与字幕", systemImage: "slider.horizontal.3")
             }
-            .buttonStyle(.bordered)
+            .buttonStyle(.borderedProminent)
             .disabled(viewModel.phase != .idle)
-
-            if let status = viewModel.subtitleStatusText {
-                Text(status)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            if viewModel.lastSubtitleURL != nil {
-                HStack(spacing: 12) {
-                    Button("显示 SRT") { viewModel.revealLastSubtitles() }
-                        .buttonStyle(.link)
-                        .font(.caption)
-                    if viewModel.lastCaptionedVideoURL != nil {
-                        Button("显示带字幕视频") { viewModel.revealLastRecording() }
-                            .buttonStyle(.link)
-                            .font(.caption)
-                    }
-                }
-            }
         }
     }
 
@@ -658,15 +726,20 @@ struct RecorderView: View {
 
     private enum RecordingScope: Hashable {
         case fullScreen
+        case window
         case region
     }
 
     private var scopeBinding: Binding<RecordingScope> {
         Binding(
-            get: { viewModel.regionDisplayName == nil ? .fullScreen : .region },
+            get: {
+                if viewModel.settings.window != nil { return .window }
+                return viewModel.regionDisplayName == nil ? .fullScreen : .region
+            },
             set: { scope in
                 switch scope {
                 case .fullScreen: viewModel.useFullScreen()
+                case .window: viewModel.selectWindow()
                 case .region: viewModel.selectRegion()
                 }
             }

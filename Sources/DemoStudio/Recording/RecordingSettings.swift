@@ -45,16 +45,18 @@ struct RecordingSettings: Equatable {
     var frameRate: FrameRatePreset
     /// nil records the whole display.
     var region: CaptureRegion?
+    var window: CaptureWindow?
 
     static let `default` = RecordingSettings(
         resolution: .native,
         frameRate: .fps60,
-        region: nil
+        region: nil,
+        window: nil
     )
 
-    /// Scales the native pixel size down to the preset, preserving aspect ratio.
-    /// Never upscales, and keeps both edges even because H.264 requires it.
-    func outputPixelSize(forNativePixelSize native: CGSize) -> CGSize {
+    /// ScreenCaptureKit source size. Scales the native pixels down to the selected limit while
+    /// preserving the source aspect ratio.
+    func capturePixelSize(forNativePixelSize native: CGSize) -> CGSize {
         let longEdge = max(native.width, native.height)
         guard longEdge > 0 else { return CGSize(width: 1920, height: 1080) }
 
@@ -67,6 +69,18 @@ struct RecordingSettings: Equatable {
             height = (native.height * scale).rounded()
         }
 
+        return CGSize(width: makeEven(width), height: makeEven(height))
+    }
+
+    /// Export canvas is always landscape 16:9. The captured screen is fitted inside it by the
+    /// compositor, with the selected background filling the remaining space.
+    func outputPixelSize(forNativePixelSize native: CGSize) -> CGSize {
+        let sourceLongEdge = max(native.width, native.height)
+        guard sourceLongEdge > 0 else { return CGSize(width: 1920, height: 1080) }
+
+        let targetLongEdge = maxLongEdgeAsDouble ?? sourceLongEdge
+        let width = min(sourceLongEdge, targetLongEdge)
+        let height = width * 9 / 16
         return CGSize(width: makeEven(width), height: makeEven(height))
     }
 

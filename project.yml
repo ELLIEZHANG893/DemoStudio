@@ -30,6 +30,8 @@ targets:
       base:
         PRODUCT_NAME: DemoStudio
         PRODUCT_BUNDLE_IDENTIFIER: com.demostudio.recorder
+        MARKETING_VERSION: "0.3.0"
+        CURRENT_PROJECT_VERSION: "1"
         INFOPLIST_FILE: Packaging/Info.plist
         CODE_SIGN_ENTITLEMENTS: Packaging/DemoStudio.entitlements
         GENERATE_INFOPLIST_FILE: NO

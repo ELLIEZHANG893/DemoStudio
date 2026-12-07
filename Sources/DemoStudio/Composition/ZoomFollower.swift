@@ -1,8 +1,8 @@
 import CoreGraphics
 import Foundation
 
-/// Turns mouse presses into a moving crop rectangle: a click pushes the camera in on it, and the
-/// next click sends it back out to the full frame. Dragging carries the camera along.
+/// Turns mouse presses into a moving crop rectangle. Each click focuses the camera on that point;
+/// later clicks retarget the existing zoom instead of toggling it off. Dragging carries the camera.
 ///
 /// Input arrives on the main thread while frames are composited on the capture queue, so the
 /// pending input is the only shared state and it is all the lock protects. Everything else is
@@ -17,7 +17,7 @@ final class ZoomFollower: @unchecked Sendable {
 
     private let lock = NSLock()
     /// Kept apart from `pendingDrag` because a press that lands in the same gap between frames
-    /// as a drag must not be swallowed by it: the press is what toggles the zoom.
+    /// as a drag must still retarget focus and refresh the hold timer.
     private var pendingPress: CGPoint?
     private var pendingDrag: CGPoint?
 
@@ -25,8 +25,7 @@ final class ZoomFollower: @unchecked Sendable {
     /// bottom-left — the same convention as Core Image and as the camera bubble.
     private var focus = CGPoint(x: 0.5, y: 0.5)
     private var targetFocus = CGPoint(x: 0.5, y: 0.5)
-    /// Whether the camera is meant to be in, as opposed to where it currently is. Clicks flip it
-    /// and the magnification eases after it.
+    /// Whether the camera is meant to be in, as opposed to where it currently is.
     private var isPushedIn = false
     private var magnification: CGFloat = 1
     private var previousFrameSeconds: TimeInterval?
@@ -53,8 +52,8 @@ final class ZoomFollower: @unchecked Sendable {
             / max(videoSize.width - Self.restingSlackInPixels, 1)
     }
 
-    /// Toggles the camera in or out. Safe to call from any thread; the press is picked up by the
-    /// next composited frame.
+    /// Retargets focus to a click. Safe to call from any thread; the press is picked up by the next
+    /// composited frame.
     func registerPress(atScreenPoint point: CGPoint) {
         guard let normalized = normalize(point) else { return }
         lock.lock()
@@ -92,23 +91,18 @@ final class ZoomFollower: @unchecked Sendable {
         let input = takePendingInput()
 
         if let press = input.press {
-            if isPushedIn {
-                // Clicking again is the way back out to the full frame.
-                isPushedIn = false
-            } else {
-                isPushedIn = true
-                targetFocus = press
-                // From a resting camera the focus is invisible, so moving it there outright buys
-                // a straight push-in instead of a diagonal drift towards the click.
-                if magnification < restingMagnification {
-                    focus = press
-                }
-                holdUntil = seconds + settings.holdDuration
+            isPushedIn = true
+            targetFocus = press
+            // From a resting camera the focus is invisible, so moving it there outright buys a
+            // straight push-in instead of a diagonal drift towards the click.
+            if magnification < restingMagnification {
+                focus = press
             }
+            holdUntil = seconds + settings.holdDuration
         }
 
-        // A drag only carries the camera when it is already in. The drag that follows the click
-        // which sent it back out must not pull it in again.
+        // A drag only carries the camera when it is already in; dragging alone never initiates a
+        // zoom.
         if let drag = input.drag, isPushedIn {
             targetFocus = drag
             holdUntil = seconds + settings.holdDuration

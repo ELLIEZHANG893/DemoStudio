@@ -1,8 +1,12 @@
 # Demo Studio
 
-面向内容创作者的 macOS 原生录屏工具。当前进度：**Phase 4 — AI 字幕**。
+面向内容创作者的 macOS 原生录屏与演示剪辑工具。支持自动点击缩放、录制时成片预览、窗口/区域采集、背景画布、录后画中画讲解、字幕编辑和 MP4 导出。
 
-全屏或自定义区域录制，可叠加摄像头画中画、跟随鼠标点击推近镜头，混入麦克风与系统音频，录完后可自动生成字幕，导出 H.264 + AAC MP4，保存到 `~/Movies/DemoStudio/`。
+全屏、应用窗口或自定义区域录制，可叠加摄像头画中画、跟随鼠标点击推近镜头，混入麦克风与系统音频。录制结束后可裁剪片段、补录摄像头讲解、修改自动生成的时间轴字幕，再导出 H.264 + AAC MP4。录屏保存到 `~/Movies/DemoStudio/`。
+
+## 下载客户端
+
+首次正式发布并完成 Apple Developer ID 签名与公证后，可从 [GitHub Releases](https://github.com/ELLIEZHANG893/DemoStudio/releases/latest) 下载通用架构 DMG 或 ZIP。安装包适用于 Apple silicon 和 Intel Mac，要求 macOS 14 或更高。发布配置见 [macOS Releases](docs/RELEASING.md)。
 
 ## 环境要求
 
@@ -25,7 +29,7 @@
 ./Scripts/build-app.sh
 ```
 
-编译 release 版本，组装 `DemoStudio.app`，带 App Sandbox entitlements 签名，然后安装到 `/Applications`（不可写时退回 `~/Applications`）。
+编译 release 版本，组装 `DemoStudio.app`，带 App Sandbox entitlements 签名，然后安装到 `/Applications`（不可写时退回 `~/Applications`）。此脚本用于本机开发；公开分发请通过 GitHub Release 工作流使用 Developer ID 签名与 Apple 公证。
 
 常用选项：
 
@@ -226,9 +230,9 @@ Sources/DemoStudio/
     └── RegionSelectionController.swift # 区域框选遮罩
 ```
 
-录制走 `SCStream` + `AVAssetWriter` 而不是 macOS 15 的 `SCRecordingOutput`，因为需要逐帧介入以叠加摄像头画面、混入音频轨。
+录制走 `SCStream` + `AVAssetWriter` 而不是 macOS 15 的 `SCRecordingOutput`，因为每帧需要合成缩放、画中画、背景画布并同步输出实时预览。
 
-摄像头和点击放大都关掉时，采集到的样本缓冲直接交给 writer，跳过一次色彩空间转换；任一项打开才走 `AVAssetWriterInputPixelBufferAdaptor` 的合成路径。遮罩、描边、阴影只依赖设置与画面尺寸，在录制开始时一次性生成，每帧只做裁切、遮罩混合和两次叠加。
+录制帧会先放入固定 16:9 画布，再由 `FrameCompositor` 合成背景、点击缩放与同步摄像头画面。相同的合成帧会送到浮动预览窗口和 MP4 writer。录后编辑使用 AVFoundation 混合屏幕视频、补录画中画/麦克风音轨、时间范围和字幕。
 
 ## 开发路线
 
@@ -240,5 +244,5 @@ Sources/DemoStudio/
 | Phase 3 | 麦克风与系统音频 | 完成 |
 | Phase 4 | AI 字幕 | 完成 |
 | — | 点击放大跟随 | 完成（提前实现） |
-| Phase 5 | AI 剪辑（静音/口癖/重复句） | 待开始 |
-| Phase 6 | 社交平台导出预设 | 待开始 |
+| Phase 5 | 录后剪辑、画中画补录、字幕时间线与 MP4 导出 | 开发中 |
+| Phase 6 | GitHub Releases 客户端分发与 Apple 公证 | 凭据配置后可发布 |

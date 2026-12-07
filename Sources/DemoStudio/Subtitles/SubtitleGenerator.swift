@@ -7,14 +7,54 @@ struct SubtitleJobResult: Sendable {
     var burnErrorDescription: String?
 }
 
-/// Runs transcription → SRT → burned-in MP4 for a finished recording.
+enum SubtitleLanguage: String, CaseIterable, Identifiable {
+    case automatic
+    case chinese
+    case english
+
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .automatic: return "自动"
+        case .chinese: return "中文"
+        case .english: return "English"
+        }
+    }
+
+    var localeIdentifier: String? {
+        switch self {
+        case .automatic: return nil
+        case .chinese: return "zh-CN"
+        case .english: return "en-US"
+        }
+    }
+}
+
+/// Runs transcription and exports edited timed cues to SRT or a burned-in MP4.
 enum SubtitleGenerator {
+    static func transcribe(
+        for videoURL: URL,
+        language: SubtitleLanguage = .automatic,
+        progress: @escaping @Sendable (Double) -> Void
+    ) async throws -> [SubtitleSegment] {
+        try await SpeechTranscriber().transcribe(
+            videoURL: videoURL,
+            language: language,
+            progress: progress
+        )
+    }
+
+    static func exportSRT(_ segments: [SubtitleSegment], beside videoURL: URL) throws -> URL {
+        let srtURL = videoURL.deletingPathExtension().appendingPathExtension("srt")
+        try SRTWriter.write(segments, to: srtURL)
+        return srtURL
+    }
+
     static func generate(
         for videoURL: URL,
         progress: @escaping @Sendable (Double) -> Void
     ) async throws -> SubtitleJobResult {
-        let transcriber = SpeechTranscriber()
-        let segments = try await transcriber.transcribe(videoURL: videoURL) { value in
+        let segments = try await transcribe(for: videoURL) { value in
             progress(value * 0.7)
         }
 

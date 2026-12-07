@@ -7,6 +7,13 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		A00100000000000000000001 /* BackgroundSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00200000000000000000001 /* BackgroundSettings.swift */; };
+		A00100000000000000000002 /* CaptureWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00200000000000000000002 /* CaptureWindow.swift */; };
+		A00100000000000000000003 /* CameraNarrationRecorder.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00200000000000000000003 /* CameraNarrationRecorder.swift */; };
+		A00100000000000000000004 /* LivePreviewWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00200000000000000000004 /* LivePreviewWindow.swift */; };
+		A00100000000000000000005 /* VideoEditorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00200000000000000000005 /* VideoEditorView.swift */; };
+		A00100000000000000000006 /* VideoEditorViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00200000000000000000006 /* VideoEditorViewModel.swift */; };
+		A00100000000000000000007 /* VideoCompositionExporter.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00200000000000000000007 /* VideoCompositionExporter.swift */; };
 		06A35DE4EAFEA130C4775380 /* OutputLocation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0637D34CF7407A8D4D94550A /* OutputLocation.swift */; };
 		0E33CBBD5F63E2EC7F1808F8 /* ClickMonitor.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB591490153A73C392242ABE /* ClickMonitor.swift */; };
 		1689064C590CA4CECBEEE342 /* SetupStep.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8C543D60AD1F9C6E5FA4E58E /* SetupStep.swift */; };
@@ -43,6 +50,13 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		A00200000000000000000001 /* BackgroundSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackgroundSettings.swift; sourceTree = "<group>"; };
+		A00200000000000000000002 /* CaptureWindow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureWindow.swift; sourceTree = "<group>"; };
+		A00200000000000000000003 /* CameraNarrationRecorder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraNarrationRecorder.swift; sourceTree = "<group>"; };
+		A00200000000000000000004 /* LivePreviewWindow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LivePreviewWindow.swift; sourceTree = "<group>"; };
+		A00200000000000000000005 /* VideoEditorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoEditorView.swift; sourceTree = "<group>"; };
+		A00200000000000000000006 /* VideoEditorViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoEditorViewModel.swift; sourceTree = "<group>"; };
+		A00200000000000000000007 /* VideoCompositionExporter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoCompositionExporter.swift; sourceTree = "<group>"; };
 		01AF697CBE5F1289BA349B41 /* RecorderViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecorderViewModel.swift; sourceTree = "<group>"; };
 		0637D34CF7407A8D4D94550A /* OutputLocation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OutputLocation.swift; sourceTree = "<group>"; };
 		06B2F0686193062B41BEE4BE /* AppIcon.icns */ = {isa = PBXFileReference; lastKnownFileType = image.icns; path = AppIcon.icns; sourceTree = "<group>"; };
@@ -92,6 +106,7 @@
 		0FAF597E145F099D7F4059CE /* Composition */ = {
 			isa = PBXGroup;
 			children = (
+				A00200000000000000000007 /* VideoCompositionExporter.swift */,
 				0FFFA9BDA324EA13E6713808 /* CameraLookFilter.swift */,
 				1A6F8AAA56906A7F5319A6E2 /* FrameCompositor.swift */,
 				574773EECEE91DCE71A2469B /* ZoomFollower.swift */,
@@ -119,6 +134,9 @@
 		7E14E213DFF3F1F1D2F6AA01 /* UI */ = {
 			isa = PBXGroup;
 			children = (
+				A00200000000000000000004 /* LivePreviewWindow.swift */,
+				A00200000000000000000005 /* VideoEditorView.swift */,
+				A00200000000000000000006 /* VideoEditorViewModel.swift */,
 				5F8DE8629256C60771365E98 /* CameraBubbleWindow.swift */,
 				09B1DDA85FBD71F843FB1FEF /* RecorderView.swift */,
 				01AF697CBE5F1289BA349B41 /* RecorderViewModel.swift */,
@@ -185,6 +203,9 @@
 		C80A51DD13C2F8A605F29E11 /* Recording */ = {
 			isa = PBXGroup;
 			children = (
+				A00200000000000000000001 /* BackgroundSettings.swift */,
+				A00200000000000000000002 /* CaptureWindow.swift */,
+				A00200000000000000000003 /* CameraNarrationRecorder.swift */,
 				902B3B8BD83F6BC94D51DAB1 /* AudioCaptureSettings.swift */,
 				3E9509F13D4B906726E1ADA0 /* AudioMixer.swift */,
 				FE2556E45969892183BA9895 /* CameraCapture.swift */,
@@ -274,6 +295,13 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				A00100000000000000000001 /* BackgroundSettings.swift in Sources */,
+				A00100000000000000000002 /* CaptureWindow.swift in Sources */,
+				A00100000000000000000003 /* CameraNarrationRecorder.swift in Sources */,
+				A00100000000000000000004 /* LivePreviewWindow.swift in Sources */,
+				A00100000000000000000005 /* VideoEditorView.swift in Sources */,
+				A00100000000000000000006 /* VideoEditorViewModel.swift in Sources */,
+				A00100000000000000000007 /* VideoCompositionExporter.swift in Sources */,
 				79909EB84241CB18E1BB4495 /* AudioCaptureSettings.swift in Sources */,
 				B740202AA9D6B758150A6508 /* AudioExtractor.swift in Sources */,
 				ABA9356D7EB2C88FC717BE80 /* AudioMixer.swift in Sources */,
@@ -445,6 +473,8 @@
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Packaging/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = "@executable_path/../Frameworks";
+				MARKETING_VERSION = 0.3.0;
+				CURRENT_PROJECT_VERSION = 1;
 				PRODUCT_BUNDLE_IDENTIFIER = com.demostudio.recorder;
 				PRODUCT_NAME = DemoStudio;
 				SDKROOT = macosx;
@@ -463,6 +493,8 @@
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Packaging/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = "@executable_path/../Frameworks";
+				MARKETING_VERSION = 0.3.0;
+				CURRENT_PROJECT_VERSION = 1;
 				PRODUCT_BUNDLE_IDENTIFIER = com.demostudio.recorder;
 				PRODUCT_NAME = DemoStudio;
 				SDKROOT = macosx;

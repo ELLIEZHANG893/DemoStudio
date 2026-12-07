@@ -1,6 +1,6 @@
 import AppKit
-import AVFoundation
 import Foundation
+import UniformTypeIdentifiers
 
 @MainActor
 final class RecorderViewModel: ObservableObject {
@@ -21,8 +21,13 @@ final class RecorderViewModel: ObservableObject {
 
     /// Changing the region changes the recorded area, which the bubble is positioned against.
     @Published var settings = RecordingSettings.default {
-        didSet { if settings.region != oldValue.region { updateBubble() } }
+        didSet {
+            if settings.region != oldValue.region || settings.window != oldValue.window {
+                updateBubble()
+            }
+        }
     }
+    @Published var background = BackgroundSettings.default
     /// Everything the bubble does differently while recording follows from the phase, so it is
     /// derived here instead of being poked at each transition site.
     @Published private(set) var phase: Phase = .idle {
@@ -30,15 +35,11 @@ final class RecorderViewModel: ObservableObject {
     }
     @Published private(set) var elapsed: TimeInterval = 0
     @Published private(set) var lastRecordingURL: URL?
-    @Published private(set) var lastSubtitleURL: URL?
-    @Published private(set) var lastCaptionedVideoURL: URL?
     @Published private(set) var isPermissionGranted = ScreenPermission.isGranted
     @Published private(set) var cameraPermission = CameraPermission.status
     @Published private(set) var microphonePermission = MicrophonePermission.status
     @Published private(set) var speechPermission = SpeechPermission.status
-    @Published private(set) var isGeneratingSubtitles = false
-    @Published private(set) var subtitleProgress: Double = 0
-    @Published private(set) var subtitleStatusText: String?
+    @Published var isEditorPresented = false
     /// When on, a finished recording with microphone audio kicks off subtitle generation
     /// without an extra click.
     @Published var autoGenerateSubtitles = true
@@ -62,6 +63,8 @@ final class RecorderViewModel: ObservableObject {
     /// The camera bubble is positioned inside the recorded area, so the area has to be chosen
     /// before the overlay can be configured. Starts undecided so the UI forces that order.
     @Published private(set) var hasChosenScope = false
+    @Published private(set) var availableWindows: [CaptureWindow] = []
+    @Published var isWindowPickerPresented = false
 
     @Published private(set) var screen: Screen = .setup(.scope)
 
@@ -69,6 +72,7 @@ final class RecorderViewModel: ObservableObject {
     private let camera = CameraCapture()
     private let regionSelection = RegionSelectionController()
     private var bubbleWindow: CameraBubbleWindow?
+    private var livePreviewWindow: LivePreviewWindow?
     private var startDate: Date?
     private var tickTask: Task<Void, Never>?
     private var activationObservers: [any NSObjectProtocol] = []
@@ -152,7 +156,7 @@ final class RecorderViewModel: ObservableObject {
 
     var scopeSummary: String {
         [
-            settings.region?.displayName ?? "全屏",
+            settings.window?.displayName ?? settings.region?.displayName ?? "全屏",
             settings.resolution.displayName,
             settings.frameRate.displayName
         ]
@@ -164,9 +168,11 @@ final class RecorderViewModel: ObservableObject {
         return "\(Int(overlay.size)) pt · \(overlay.shape.displayName)"
     }
 
+    var backgroundSummary: String { background.summary }
+
     var zoomSummary: String {
         guard zoom.isEnabled else { return "关闭" }
-        return "\(zoom.magnificationText) · 点击切换"
+        return "\(zoom.magnificationText) · 点击自动聚焦"
     }
 
     var audioSummary: String {
@@ -179,8 +185,8 @@ final class RecorderViewModel: ObservableObject {
     }
 
     var subtitleSummary: String {
-        guard autoGenerateSubtitles else { return "手动生成" }
-        return audio.captureMicrophone ? "录完自动生成" : "需要先打开麦克风"
+        guard autoGenerateSubtitles else { return "录完后手动识别" }
+        return "录完进入编辑器并自动识别"
     }
 
     // MARK: - Permission
@@ -216,6 +222,21 @@ final class RecorderViewModel: ObservableObject {
 
     func openSpeechSystemSettings() {
         SpeechPermission.openSystemSettings()
+    }
+
+    func chooseCustomBackground() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.png, .jpeg, .heic]
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.message = "选择用于录屏背景的图片"
+        panel.begin { [weak self] response in
+            guard response == .OK, let url = panel.url else { return }
+            Task { @MainActor in
+                self?.background.customImagePath = url.path
+                self?.background.preset = .custom
+            }
+        }
     }
 
     // MARK: - Audio
@@ -394,6 +415,7 @@ final class RecorderViewModel: ObservableObject {
     /// The area being recorded, in AppKit screen coordinates: the chosen region, or the whole
     /// display when recording full screen.
     private var recordingArea: CGRect {
+        if let window = settings.window { return window.frame }
         if let region = settings.region { return region.rect }
         return recordingScreen?.frame ?? .zero
     }
@@ -411,11 +433,38 @@ final class RecorderViewModel: ObservableObject {
         return match ?? NSScreen.main
     }
 
-    var regionDisplayName: String? { settings.region?.displayName }
+    var regionDisplayName: String? {
+        settings.window?.displayName ?? settings.region?.displayName
+    }
 
     func useFullScreen() {
         settings.region = nil
+        settings.window = nil
         lockScope()
+    }
+
+    func selectWindow() {
+        Task {
+            do {
+                availableWindows = try await ScreenRecorder.availableWindows()
+                guard !availableWindows.isEmpty else {
+                    present(RecordingError.noWindowAvailable)
+                    return
+                }
+                isWindowPickerPresented = true
+            } catch {
+                present(error)
+            }
+        }
+    }
+
+    func useWindow(_ window: CaptureWindow) {
+        settings.window = window
+        settings.region = nil
+        lockScope()
+        if overlay.isEnabled {
+            overlay.move(to: .bottomRight, inAreaSize: recordingArea.size)
+        }
     }
 
     /// Puts the selection overlay up. Leaves the region untouched when the user cancels, so a
@@ -443,6 +492,7 @@ final class RecorderViewModel: ObservableObject {
                 return
             }
             settings.region = region
+            settings.window = nil
             lockScope()
             // Re-anchor inside the new area when the overlay is already on.
             if overlay.isEnabled {
@@ -475,10 +525,17 @@ final class RecorderViewModel: ObservableObject {
 
         // The bubble is on screen for the user's benefit; the copy that ends up in the file
         // comes from compositing, so the window itself has to stay out of the capture.
-        var excludedWindowIDs: Set<CGWindowID> = []
-        if overlay.isEnabled, let bubbleWindow {
-            excludedWindowIDs.insert(bubbleWindow.captureWindowID)
+        let livePreview = LivePreviewWindow()
+        livePreviewWindow = livePreview
+        livePreview.orderFrontRegardless()
+        recorder.onCompositedFrame = { [weak livePreview] frame in
+            livePreview?.display(frame)
         }
+
+        let excludedWindowIDs = Set(NSApp.windows.compactMap { window -> CGWindowID? in
+            guard window.isVisible, window.windowNumber > 0 else { return nil }
+            return CGWindowID(window.windowNumber)
+        })
 
         Task {
             if audio.captureMicrophone {
@@ -493,6 +550,7 @@ final class RecorderViewModel: ObservableObject {
                     settings: settings,
                     overlay: overlay,
                     zoom: zoom,
+                    background: background,
                     cameraFrame: overlay.isEnabled ? { [camera] in camera.newestPixelBuffer } : nil,
                     excludedWindowIDs: excludedWindowIDs,
                     audio: audio
@@ -501,6 +559,7 @@ final class RecorderViewModel: ObservableObject {
                 beginTicking()
             } catch {
                 phase = .idle
+                closeLivePreview()
                 present(error)
             }
         }
@@ -509,114 +568,33 @@ final class RecorderViewModel: ObservableObject {
     private func stopRecording() {
         phase = .stopping
         stopTicking()
-        let shouldAutoSubtitle = autoGenerateSubtitles && audio.captureMicrophone
 
         Task {
+            var didSaveRecording = false
             do {
                 lastRecordingURL = try await recorder.stopRecording()
-                lastSubtitleURL = nil
-                lastCaptionedVideoURL = nil
-                subtitleStatusText = nil
+                didSaveRecording = true
             } catch {
                 present(error)
             }
             phase = .idle
             elapsed = 0
+            closeLivePreview()
             // The PiP is a recording aid, not a permanent desktop widget.
             dismissCameraOverlay()
 
-            if shouldAutoSubtitle, lastRecordingURL != nil {
-                generateSubtitlesForLastRecording()
-            }
+            if didSaveRecording { isEditorPresented = true }
         }
+    }
+
+    func openEditor() {
+        guard lastRecordingURL != nil, phase == .idle else { return }
+        isEditorPresented = true
     }
 
     func revealLastRecording() {
-        let url = lastCaptionedVideoURL ?? lastRecordingURL
-        guard let url else { return }
-        NSWorkspace.shared.activateFileViewerSelecting([url])
-    }
-
-    func revealLastSubtitles() {
-        guard let lastSubtitleURL else { return }
-        NSWorkspace.shared.activateFileViewerSelecting([lastSubtitleURL])
-    }
-
-    /// Transcribes the latest recording, writes an SRT, and burns captions into a sibling MP4.
-    func generateSubtitlesForLastRecording() {
-        guard let recordingURL = lastRecordingURL, !isGeneratingSubtitles else { return }
-        guard phase == .idle else { return }
-
-        isGeneratingSubtitles = true
-        subtitleProgress = 0
-        subtitleStatusText = "正在准备…"
-        errorMessage = nil
-
-        Task {
-            guard await ensureSpeechPermission() else {
-                isGeneratingSubtitles = false
-                subtitleStatusText = "需要语音识别权限才能生成字幕"
-                return
-            }
-
-            do {
-                // Very short clips almost never contain usable speech.
-                let asset = AVURLAsset(url: recordingURL)
-                let seconds = CMTimeGetSeconds(try await asset.load(.duration))
-                if seconds < 1.5 {
-                    throw RecordingError.subtitleEmpty
-                }
-
-                subtitleStatusText = "正在识别语音…"
-                let result = try await SubtitleGenerator.generate(for: recordingURL) { [weak self] value in
-                    Task { @MainActor in
-                        self?.subtitleProgress = value
-                        if value < 0.7 {
-                            self?.subtitleStatusText = "正在识别语音…"
-                        } else if value < 1 {
-                            self?.subtitleStatusText = "正在烧录字幕…"
-                        }
-                    }
-                }
-                lastSubtitleURL = result.srtURL
-                lastCaptionedVideoURL = result.captionedVideoURL
-                if let captioned = result.captionedVideoURL {
-                    subtitleStatusText =
-                        "已生成 \(result.segmentCount) 条字幕 → \(captioned.lastPathComponent)（请打开带「-字幕」的文件）"
-                } else if let burnError = result.burnErrorDescription {
-                    subtitleStatusText = "已生成 \(result.segmentCount) 条字幕（SRT）。烧录失败：\(burnError)"
-                } else {
-                    subtitleStatusText = "已生成 \(result.segmentCount) 条字幕（SRT）"
-                }
-                subtitleProgress = 1
-                let reveal = result.captionedVideoURL ?? result.srtURL
-                NSWorkspace.shared.activateFileViewerSelecting([reveal])
-            } catch {
-                subtitleStatusText = nil
-                present(error)
-            }
-
-            isGeneratingSubtitles = false
-        }
-    }
-
-    private func ensureSpeechPermission() async -> Bool {
-        switch SpeechPermission.status {
-        case .granted:
-            speechPermission = .granted
-            return true
-        case .undetermined:
-            let granted = await SpeechPermission.request()
-            speechPermission = SpeechPermission.status
-            if !granted {
-                present(RecordingError.speechPermissionDenied)
-            }
-            return granted
-        case .denied:
-            speechPermission = .denied
-            present(RecordingError.speechPermissionDenied)
-            return false
-        }
+        guard let lastRecordingURL else { return }
+        NSWorkspace.shared.activateFileViewerSelecting([lastRecordingURL])
     }
 
     // MARK: - Elapsed time
@@ -646,8 +624,16 @@ final class RecorderViewModel: ObservableObject {
         stopTicking()
         phase = .idle
         elapsed = 0
+        closeLivePreview()
         dismissCameraOverlay()
         present(error)
+    }
+
+    private func closeLivePreview() {
+        recorder.onCompositedFrame = nil
+        livePreviewWindow?.orderOut(nil)
+        livePreviewWindow?.close()
+        livePreviewWindow = nil
     }
 
     private func present(_ error: Error) {

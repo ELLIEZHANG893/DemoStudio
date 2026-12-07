@@ -44,6 +44,8 @@ final class ScreenRecorder: NSObject, @unchecked Sendable {
 
     /// Called when the stream dies on its own, for example if the display disconnects.
     var onStreamFailure: ((Error) -> Void)?
+    /// Receives the same rendered frames that are appended to the movie, for live preview.
+    var onCompositedFrame: ((CVPixelBuffer) -> Void)?
 
     // MARK: - Lifecycle
 
@@ -57,6 +59,7 @@ final class ScreenRecorder: NSObject, @unchecked Sendable {
         settings: RecordingSettings,
         overlay: CameraOverlaySettings = .default,
         zoom: ZoomFollowSettings = .default,
+        background: BackgroundSettings = .default,
         cameraFrame: (() -> CVPixelBuffer?)? = nil,
         excludedWindowIDs: Set<CGWindowID> = [],
         audio: AudioCaptureSettings = .default
@@ -72,26 +75,41 @@ final class ScreenRecorder: NSObject, @unchecked Sendable {
 
         let content = try await shareableContent()
         let display = try mainDisplay(in: content)
-        let excludedWindows = content.windows.filter { excludedWindowIDs.contains($0.windowID) }
-        let filter = SCContentFilter(display: display, excludingWindows: excludedWindows)
+        let filter: SCContentFilter
+        let areaRect: CGRect
+        if let selectedWindow = settings.window {
+            guard let window = content.windows.first(where: { $0.windowID == selectedWindow.windowID }) else {
+                throw RecordingError.noWindowAvailable
+            }
+            filter = SCContentFilter(desktopIndependentWindow: window)
+            areaRect = selectedWindow.frame
+        } else {
+            let excludedWindows = content.windows.filter { excludedWindowIDs.contains($0.windowID) }
+            filter = SCContentFilter(display: display, excludingWindows: excludedWindows)
+            areaRect = settings.region?.rect
+                ?? CGRect(origin: .zero, size: filter.contentRect.size)
+        }
 
         // Everything downstream is expressed against the recorded area, which is the region when
         // there is one and the whole display otherwise. Only the main display is recorded and its
         // AppKit frame starts at the origin, so a full-screen area is the content rect at (0, 0).
-        let areaRect = settings.region?.rect
-            ?? CGRect(origin: .zero, size: filter.contentRect.size)
         let areaSizeInPoints = areaRect.size
         let scale = CGFloat(filter.pointPixelScale)
+        let captureSize = settings.capturePixelSize(
+            forNativePixelSize: CGSize(
+                width: areaSizeInPoints.width * scale,
+                height: areaSizeInPoints.height * scale
+            )
+        )
         let outputSize = settings.outputPixelSize(
             forNativePixelSize: CGSize(
                 width: areaSizeInPoints.width * scale,
                 height: areaSizeInPoints.height * scale
             )
         )
-        // The zoom crops and rescales every frame, so it needs the same per-frame pass the
-        // camera bubble does even when there is no camera.
+        // Every capture is composited onto a 16:9 background canvas, even without a camera or zoom.
         let hasCamera = overlay.isEnabled && cameraFrame != nil
-        let shouldComposite = hasCamera || zoom.isEnabled
+        let shouldComposite = true
 
         let url = try OutputLocation.makeRecordingURL()
         try prepareWriter(
@@ -105,8 +123,10 @@ final class ScreenRecorder: NSObject, @unchecked Sendable {
         if shouldComposite {
             compositor = FrameCompositor(
                 videoSize: outputSize,
+                sourceSize: captureSize,
                 areaSize: areaSizeInPoints,
-                overlay: hasCamera ? overlay : nil
+                overlay: hasCamera ? overlay : nil,
+                background: background
             )
         }
         if hasCamera {
@@ -114,7 +134,7 @@ final class ScreenRecorder: NSObject, @unchecked Sendable {
         }
         if zoom.isEnabled {
             zoomFollower = ZoomFollower(
-                videoSize: outputSize,
+                videoSize: captureSize,
                 areaRect: areaRect,
                 settings: zoom
             )
@@ -152,7 +172,7 @@ final class ScreenRecorder: NSObject, @unchecked Sendable {
         let stream = SCStream(
             filter: filter,
             configuration: makeConfiguration(
-                outputSize: outputSize,
+                captureSize: captureSize,
                 settings: settings,
                 displaySize: filter.contentRect.size,
                 captureSystemAudio: audio.captureSystemAudio
@@ -251,6 +271,46 @@ final class ScreenRecorder: NSObject, @unchecked Sendable {
         }
     }
 
+    static func availableWindows() async throws -> [CaptureWindow] {
+        let content = try await SCShareableContent.excludingDesktopWindows(
+            false,
+            onScreenWindowsOnly: true
+        )
+        let displayID = CGMainDisplayID()
+        let display = content.displays.first { $0.displayID == displayID }
+            ?? content.displays.first
+        let screen = NSScreen.screens.first { candidate in
+            (candidate.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?
+                .uint32Value == display?.displayID
+        } ?? NSScreen.main
+
+        guard let screen else { throw RecordingError.noDisplayAvailable }
+
+        return content.windows.compactMap { window in
+            guard window.isOnScreen,
+                  window.owningApplication?.bundleIdentifier != Bundle.main.bundleIdentifier,
+                  let title = window.title?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !title.isEmpty,
+                  window.frame.width >= 120,
+                  window.frame.height >= 80
+            else { return nil }
+
+            let frame = CGRect(
+                x: screen.frame.minX + window.frame.minX,
+                y: screen.frame.maxY - window.frame.maxY,
+                width: window.frame.width,
+                height: window.frame.height
+            )
+            return CaptureWindow(
+                windowID: window.windowID,
+                applicationName: window.owningApplication?.applicationName ?? "应用",
+                title: title,
+                frame: frame
+            )
+        }
+        .sorted { $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending }
+    }
+
     private func mainDisplay(in content: SCShareableContent) throws -> SCDisplay {
         let mainDisplayID = CGMainDisplayID()
         let display = content.displays.first { $0.displayID == mainDisplayID }
@@ -260,19 +320,19 @@ final class ScreenRecorder: NSObject, @unchecked Sendable {
     }
 
     private func makeConfiguration(
-        outputSize: CGSize,
+        captureSize: CGSize,
         settings: RecordingSettings,
         displaySize: CGSize,
         captureSystemAudio: Bool
     ) -> SCStreamConfiguration {
         let configuration = SCStreamConfiguration()
-        configuration.width = Int(outputSize.width)
-        configuration.height = Int(outputSize.height)
+        configuration.width = Int(captureSize.width)
+        configuration.height = Int(captureSize.height)
         configuration.minimumFrameInterval = settings.frameRate.minimumFrameInterval
         configuration.pixelFormat = kCVPixelFormatType_32BGRA
         configuration.colorSpaceName = CGColorSpace.sRGB
         configuration.showsCursor = true
-        configuration.scalesToFit = true
+        configuration.scalesToFit = false
         configuration.queueDepth = 6
         configuration.capturesAudio = captureSystemAudio
         if captureSystemAudio {
@@ -453,6 +513,9 @@ extension ScreenRecorder: SCStreamOutput {
             )
         } else {
             videoInput.append(sampleBuffer)
+            if let image = CMSampleBufferGetImageBuffer(sampleBuffer) {
+                onCompositedFrame?(image)
+            }
         }
     }
 
@@ -490,6 +553,7 @@ extension ScreenRecorder: SCStreamOutput {
             into: destination
         )
         adaptor.append(destination, withPresentationTime: presentationTime)
+        onCompositedFrame?(destination)
     }
 
     /// SCStream also delivers idle, blank and suspended frames when nothing changes on

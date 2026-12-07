@@ -1,6 +1,7 @@
 import AppKit
 import CoreGraphics
 import CoreImage
+import CoreImage.CIFilterBuiltins
 import CoreVideo
 import Foundation
 
@@ -29,19 +30,55 @@ final class FrameCompositor {
 
     private let context: CIContext
     private let videoSize: CGSize
+    private let sourceSize: CGSize
+    private let screenContentRect: CGRect
+    private let backgroundImage: CIImage
+    private let screenMask: CIImage
+    private let screenShadow: CIImage?
     private let bubble: Bubble?
 
     /// - Parameters:
-    ///   - areaSize: the recorded area in points. The bubble keeps the same fraction of the frame
-    ///     as it occupies on screen, so the recording matches the preview even when the output is
-    ///     downscaled or only a region is being captured.
+    ///   - sourceSize: the aspect-preserving ScreenCaptureKit frame size before it is placed on
+    ///     the landscape canvas.
+    ///   - areaSize: the recorded area in points. The bubble keeps the same scale as its preview.
     ///   - overlay: nil composites the screen alone.
-    init(videoSize: CGSize, areaSize: CGSize, overlay: CameraOverlaySettings?) {
+    init(
+        videoSize: CGSize,
+        sourceSize: CGSize,
+        areaSize: CGSize,
+        overlay: CameraOverlaySettings?,
+        background: BackgroundSettings = .default
+    ) {
         self.videoSize = videoSize
+        self.sourceSize = sourceSize
         context = CIContext(options: [
             .workingColorSpace: CGColorSpace(name: CGColorSpace.sRGB) as Any,
             .cacheIntermediates: false
         ])
+        let margin = background.isEnabled ? min(videoSize.width, videoSize.height) * 0.065 : 0
+        screenContentRect = CGRect(origin: .zero, size: videoSize).insetBy(
+            dx: margin,
+            dy: margin
+        )
+        backgroundImage = background.isEnabled
+            ? Self.makeBackground(settings: background, size: videoSize)
+            : CIImage(color: CIColor(red: 0.035, green: 0.04, blue: 0.055)).cropped(
+                to: CGRect(origin: .zero, size: videoSize)
+            )
+        let radius = background.isEnabled ? min(videoSize.width, videoSize.height) * 0.018 : 0
+        screenMask = Self.makeMask(
+            rect: screenContentRect,
+            cornerRadius: radius,
+            videoSize: videoSize
+        )
+        screenShadow = background.isEnabled
+            ? Self.makeShadow(
+                rect: screenContentRect,
+                cornerRadius: radius,
+                videoSize: videoSize,
+                blur: min(videoSize.width, videoSize.height) * 0.025
+            )
+            : nil
         bubble = overlay.map { settings in
             Self.makeBubble(settings: settings, videoSize: videoSize, areaSize: areaSize)
         }
@@ -60,11 +97,20 @@ final class FrameCompositor {
         zoomCrop: CGRect?,
         into destination: CVPixelBuffer
     ) {
-        var output = CIImage(cvPixelBuffer: screen)
+        var screenImage = CIImage(cvPixelBuffer: screen)
 
         if let zoomCrop {
-            output = pushIn(output, to: zoomCrop)
+            screenImage = pushIn(screenImage, to: zoomCrop)
         }
+
+        screenImage = aspectFit(screenImage, in: screenContentRect)
+        var output = backgroundImage
+        if let screenShadow { output = screenShadow.composited(over: output) }
+        let maskedScreen = screenImage.applyingFilter("CIBlendWithAlphaMask", parameters: [
+            kCIInputBackgroundImageKey: CIImage.empty(),
+            kCIInputMaskImageKey: screenMask
+        ])
+        output = maskedScreen.composited(over: output)
 
         if let bubble, let camera, let image = makeBubbleImage(from: camera, bubble: bubble) {
             if let shadow = bubble.shadow {
@@ -86,11 +132,11 @@ final class FrameCompositor {
 
     // MARK: - Zoom
 
-    /// Scales `crop` up until it fills the frame. Core Image's origin is bottom-left, the same
-    /// convention the crop rect is expressed in, so no flip is involved.
+    /// Scales `crop` up until it fills the captured source frame. Core Image's origin is
+    /// bottom-left, the same convention the crop rect is expressed in.
     private func pushIn(_ image: CIImage, to crop: CGRect) -> CIImage {
         guard crop.width > 0, crop.height > 0 else { return image }
-        let scale = videoSize.width / crop.width
+        let scale = sourceSize.width / crop.width
 
         let transform = CGAffineTransform(scaleX: scale, y: scale)
             .concatenating(
@@ -102,7 +148,21 @@ final class FrameCompositor {
             // The crop moves in sub-pixel steps, which is what keeps the motion smooth; extending
             // the outermost pixels covers the hairline that rounding can leave along an edge.
             .clampedToExtent()
-            .cropped(to: CGRect(origin: .zero, size: videoSize))
+            .cropped(to: CGRect(origin: .zero, size: sourceSize))
+    }
+
+    /// Keeps the full source visible inside the framed 16:9 canvas.
+    private func aspectFit(_ image: CIImage, in rect: CGRect) -> CIImage {
+        let extent = image.extent
+        guard extent.width > 0, extent.height > 0 else { return image }
+        let scale = min(rect.width / extent.width, rect.height / extent.height)
+        let scaled = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        let scaledExtent = scaled.extent
+        let positioned = scaled.transformed(by: CGAffineTransform(
+            translationX: rect.minX + (rect.width - scaledExtent.width) / 2 - scaledExtent.minX,
+            y: rect.minY + (rect.height - scaledExtent.height) / 2 - scaledExtent.minY
+        ))
+        return positioned.cropped(to: rect)
     }
 
     // MARK: - Camera frame
@@ -233,6 +293,45 @@ final class FrameCompositor {
             context.addPath(CGPath(roundedRect: rect, cornerWidth: cornerRadius, cornerHeight: cornerRadius, transform: nil))
             context.fillPath()
         }
+    }
+
+    private static func makeBackground(settings: BackgroundSettings, size: CGSize) -> CIImage {
+        let rect = CGRect(origin: .zero, size: size)
+        if settings.preset == .custom,
+           let path = settings.customImagePath,
+           let source = CIImage(contentsOf: URL(fileURLWithPath: path)),
+           source.extent.width > 0,
+           source.extent.height > 0 {
+            let scale = max(size.width / source.extent.width, size.height / source.extent.height)
+            let scaled = source.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+            let extent = scaled.extent
+            return scaled
+                .transformed(by: CGAffineTransform(
+                    translationX: (size.width - extent.width) / 2 - extent.minX,
+                    y: (size.height - extent.height) / 2 - extent.minY
+                ))
+                .cropped(to: rect)
+        }
+
+        let colors: (CIColor, CIColor)
+        switch settings.preset {
+        case .warm:
+            colors = (CIColor(red: 0.99, green: 0.82, blue: 0.64), CIColor(red: 0.66, green: 0.45, blue: 0.62))
+        case .lilac:
+            colors = (CIColor(red: 0.88, green: 0.82, blue: 0.98), CIColor(red: 0.60, green: 0.62, blue: 0.88))
+        case .ocean:
+            colors = (CIColor(red: 0.58, green: 0.83, blue: 0.90), CIColor(red: 0.20, green: 0.38, blue: 0.65))
+        case .custom:
+            colors = (CIColor(red: 0.99, green: 0.82, blue: 0.64), CIColor(red: 0.66, green: 0.45, blue: 0.62))
+        }
+
+        let gradient = CIFilter.linearGradient()
+        gradient.point0 = CGPoint(x: 0, y: 0)
+        gradient.point1 = CGPoint(x: size.width, y: size.height)
+        gradient.color0 = colors.0
+        gradient.color1 = colors.1
+        return gradient.outputImage?.cropped(to: rect)
+            ?? CIImage(color: colors.0).cropped(to: rect)
     }
 
     /// Renders into a transparent bitmap the size of the video, so the result can be

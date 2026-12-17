@@ -1,7 +1,7 @@
 import Foundation
 
 /// One timed caption cue, ready to write to SRT or burn into a video frame.
-struct SubtitleSegment: Equatable, Sendable {
+struct SubtitleSegment: Equatable, Sendable, Codable {
     var start: TimeInterval
     var end: TimeInterval
     var text: String

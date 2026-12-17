@@ -15,6 +15,8 @@ final class CameraBubbleWindow: NSPanel {
     /// Reports a finished drag as a bubble frame in points relative to the recorded area,
     /// origin bottom-left, which is the space `CameraOverlaySettings` stores.
     var onDragFinished: ((CGRect) -> Void)?
+    /// Reports a new bubble edge length in points after a scroll or pinch on the bubble.
+    var onResized: ((Double) -> Void)?
 
     /// Dragging is only offered while idle. During recording the bubble has to be
     /// click-through, or it would swallow clicks meant for whatever is being demonstrated.
@@ -54,6 +56,9 @@ final class CameraBubbleWindow: NSPanel {
         }
         bubbleView.onDragFinished = { [weak self] in
             self?.reportPosition()
+        }
+        bubbleView.onResize = { [weak self] factor in
+            self?.resizeBubble(by: factor)
         }
     }
 
@@ -97,6 +102,20 @@ final class CameraBubbleWindow: NSPanel {
         setFrame(windowFrame(forBubbleInArea: snapped), display: true)
     }
 
+    /// Grows or shrinks the bubble around its current centre.
+    private func resizeBubble(by factor: CGFloat) {
+        guard area.width > 0, factor.isFinite, factor > 0 else { return }
+        var next = settings
+        next.setCenter(fromRect: currentBubbleInArea(), inAreaSize: area.size)
+        next.size = min(
+            max(next.size * Double(factor), CameraOverlaySettings.minimumSize),
+            CameraOverlaySettings.maximumSize
+        )
+        guard abs(next.size - settings.size) > 0.25 else { return }
+        apply(settings: next, area: area)
+        onResized?(next.size)
+    }
+
     private func reportPosition() {
         guard area.width > 0 else { return }
         let bubble = bubbleInArea(forWindowFrame: frame)
@@ -136,8 +155,12 @@ final class CameraBubbleWindow: NSPanel {
 private final class BubbleView: NSView {
     var onDragChanged: ((CGSize) -> Void)?
     var onDragFinished: (() -> Void)?
+    var onResize: ((CGFloat) -> Void)?
     var isDraggable = true {
-        didSet { window?.invalidateCursorRects(for: self) }
+        didSet {
+            window?.invalidateCursorRects(for: self)
+            toolTip = isDraggable ? "拖动调整位置 · 滚动或双指缩放调整大小" : nil
+        }
     }
 
     /// Where the bubble was when the current drag started, in area coordinates.
@@ -161,6 +184,14 @@ private final class BubbleView: NSView {
     private var displayLink: CVDisplayLink?
     private let renderLock = NSLock()
     private var lastRenderTime: CFTimeInterval = 0
+    /// Bubble edge in device pixels, read from the display link thread.
+    private var renderTargetPixels: CGFloat {
+        targetPixelsLock.lock()
+        defer { targetPixelsLock.unlock() }
+        return storedTargetPixels
+    }
+    private var storedTargetPixels: CGFloat = 0
+    private let targetPixelsLock = NSLock()
     private let minimumRenderInterval: CFTimeInterval = 1.0 / 30.0
 
     override init(frame frameRect: NSRect) {
@@ -171,6 +202,7 @@ private final class BubbleView: NSView {
         bubbleLayer.masksToBounds = false
         previewLayer.contentsGravity = .resizeAspectFill
         previewLayer.masksToBounds = true
+        toolTip = "拖动调整位置 · 滚动或双指缩放调整大小"
     }
 
     @available(*, unavailable)
@@ -215,6 +247,10 @@ private final class BubbleView: NSView {
 
     private func layoutBubble() {
         let inner = bounds.insetBy(dx: padding, dy: padding)
+        let pixels = max(inner.width, inner.height) * (window?.backingScaleFactor ?? 2)
+        targetPixelsLock.lock()
+        storedTargetPixels = pixels
+        targetPixelsLock.unlock()
         bubbleLayer.frame = inner
         previewLayer.frame = CGRect(origin: .zero, size: inner.size)
     }
@@ -233,7 +269,10 @@ private final class BubbleView: NSView {
         CVDisplayLinkSetOutputCallback(link, { _, _, _, _, _, context in
             guard let context else { return kCVReturnSuccess }
             let view = Unmanaged<BubbleView>.fromOpaque(context).takeUnretainedValue()
-            view.renderLatestFrame()
+            // The display link thread never drains an autorelease pool on its own. Without one,
+            // every frame's Core Image intermediates — and the camera buffer they hold — pile up
+            // at several MB per frame, reaching tens of GB within minutes.
+            autoreleasepool { view.renderLatestFrame() }
             return kCVReturnSuccess
         }, Unmanaged.passUnretained(self).toOpaque())
 
@@ -259,8 +298,21 @@ private final class BubbleView: NSView {
         defer { renderLock.unlock() }
 
         var image = CIImage(cvPixelBuffer: buffer)
+        guard image.extent.width > 0, image.extent.height > 0 else { return }
+
+        // The bubble is a few hundred points wide; filtering a full 1080p frame for it is wasted
+        // work. Scale down to what the bubble actually shows first (aspect-fill, so the shorter
+        // side matches), keeping the beauty filter's look the same at any camera resolution.
+        let target = renderTargetPixels
+        let shortSide = min(image.extent.width, image.extent.height)
+        if target > 0, shortSide > target {
+            let scale = target / shortSide
+            image = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        }
+        image = image.transformed(by: CGAffineTransform(
+            translationX: -image.extent.minX, y: -image.extent.minY
+        ))
         let extent = image.extent
-        guard extent.width > 0, extent.height > 0 else { return }
 
         if settings.isMirrored {
             image = image
@@ -290,6 +342,17 @@ private final class BubbleView: NSView {
     override func resetCursorRects() {
         guard isDraggable else { return }
         addCursorRect(bounds.insetBy(dx: padding, dy: padding), cursor: .openHand)
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        guard isDraggable else { return }
+        let delta = event.hasPreciseScrollingDeltas ? event.scrollingDeltaY : event.scrollingDeltaY * 8
+        onResize?(1 + delta * 0.006)
+    }
+
+    override func magnify(with event: NSEvent) {
+        guard isDraggable else { return }
+        onResize?(1 + event.magnification)
     }
 
     override func mouseDown(with event: NSEvent) {

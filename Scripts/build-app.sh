@@ -24,6 +24,7 @@ readonly SIGNING_PASSWORD_FILE="${HOME}/.config/demostudio/signing-keychain-pass
 configuration="release"
 should_install=1
 universal=0
+force_adhoc=0
 
 usage() {
 	cat <<'EOF'
@@ -33,6 +34,7 @@ usage() {
   --debug        编译调试版本（-Onone -g），默认为 release
   --no-install   只在 build/ 下生成 .app，不安装到 /Applications
   --universal    同时编译 arm64 与 x86_64 并合并为通用二进制
+  --adhoc        强制临时签名（给别人分发时用，不使用本机的自签名证书）
   -h, --help     显示本帮助
 EOF
 }
@@ -43,6 +45,7 @@ while [[ $# -gt 0 ]]; do
 	--release) configuration="release" ;;
 	--no-install) should_install=0 ;;
 	--universal) universal=1 ;;
+	--adhoc) force_adhoc=1 ;;
 	-h | --help)
 		usage
 		exit 0
@@ -108,8 +111,9 @@ fi
 
 echo "==> 组装 ${APP_BUNDLE}"
 mkdir -p "${APP_BUNDLE}/Contents/MacOS" "${APP_BUNDLE}/Contents/Resources"
+mkdir -p "${APP_BUNDLE}/Contents/Resources/zh-Hans.lproj" "${APP_BUNDLE}/Contents/Resources/en.lproj"
 cp Packaging/Info.plist "${APP_BUNDLE}/Contents/Info.plist"
-version="${DEMO_STUDIO_VERSION:-0.3.0}"
+version="${DEMO_STUDIO_VERSION:-0.4.0}"
 build_number="${DEMO_STUDIO_BUILD_NUMBER:-1}"
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${version}" "${APP_BUNDLE}/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${build_number}" "${APP_BUNDLE}/Contents/Info.plist"
@@ -148,7 +152,7 @@ sign_arguments=(--force --identifier "$BUNDLE_IDENTIFIER" --options runtime)
 if [[ -f Packaging/DemoStudio.entitlements ]]; then
 	sign_arguments+=(--entitlements Packaging/DemoStudio.entitlements)
 fi
-if [[ -f "$SIGNING_KEYCHAIN" && -s "$SIGNING_PASSWORD_FILE" ]]; then
+if [[ "$force_adhoc" -eq 0 && -f "$SIGNING_KEYCHAIN" && -s "$SIGNING_PASSWORD_FILE" ]]; then
 	echo "==> 签名（本地签名身份 + App Sandbox entitlements）"
 	security unlock-keychain -p "$(cat "$SIGNING_PASSWORD_FILE")" "$SIGNING_KEYCHAIN"
 	sign_arguments+=(--sign "$SIGNING_IDENTITY" --keychain "$SIGNING_KEYCHAIN")
@@ -162,7 +166,7 @@ fi
 codesign "${sign_arguments[@]}" "$APP_BUNDLE"
 codesign --verify --strict "$APP_BUNDLE"
 echo "    $(codesign -d -r- "$APP_BUNDLE" 2>&1 | grep designated)"
-echo "    entitlements: $(codesign -d --entitlements - "$APP_BUNDLE" 2>/dev/null | rg -c 'com.apple.security' || true) keys"
+echo "    entitlements: $(codesign -d --entitlements - "$APP_BUNDLE" 2>/dev/null | grep -c 'com.apple.security' || true) keys"
 
 if [[ "$should_install" -eq 0 ]]; then
 	echo "==> 完成: ${PROJECT_ROOT}/${APP_BUNDLE}"

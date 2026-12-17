@@ -17,6 +17,7 @@ final class RecordingToolbarPanel: NSPanel {
         )
         isOpaque = false
         backgroundColor = .clear
+        appearance = NSAppearance(named: .darkAqua)
         hasShadow = true
         level = .statusBar
         sharingType = .none
@@ -407,7 +408,7 @@ struct RecordingSettingsPopover: View {
             Picker("光标", selection: $model.cursorMode) {
                 ForEach(CursorCaptureMode.allCases) { Text($0.title).tag($0) }
             }
-            Section("摄像头") {
+            Section {
                 Picker("形状", selection: Binding(
                     get: { model.cameraShape },
                     set: { model.setCameraShape($0) }
@@ -430,8 +431,13 @@ struct RecordingSettingsPopover: View {
                             .frame(width: 48, alignment: .trailing)
                     }
                 }
+            } header: {
+                Text("摄像头")
+            } footer: {
+                if model.cameraID == nil {
+                    Text("开启摄像头后生效").font(.system(size: 11)).foregroundStyle(.secondary)
+                }
             }
-            .disabled(model.cameraID == nil)
             Toggle("根据点击自动添加缩放", isOn: $model.autoZoom)
             Toggle("录完自动识别字幕", isOn: $model.autoCaptions)
             LabeledContent("快捷键") {

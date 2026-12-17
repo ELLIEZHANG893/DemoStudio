@@ -10,7 +10,6 @@ struct DemoStudioApp: App {
     var body: some Scene {
         Settings {
             RecordingSettingsPopover(model: controller.recorder)
-                .environment(\.colorScheme, .light)
         }
         .commands {
             CommandGroup(replacing: .newItem) {
@@ -43,6 +42,9 @@ final class AppController: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
+        // Every surface is designed dark; popovers, menus and alerts must match or their
+        // light chrome makes the dark-styled content unreadable.
+        NSApp.appearance = NSAppearance(named: .darkAqua)
         didFinishLaunching = true
 
         recorder.onProjectReady = { [weak self] url, transcribe in

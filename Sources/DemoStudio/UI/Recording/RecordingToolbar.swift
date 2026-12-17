@@ -169,6 +169,19 @@ struct RecordingToolbarView: View {
             }
             if model.cameraID != nil {
                 Divider()
+                Section("形状") {
+                    ForEach(OverlayShape.allCases) { shape in
+                        Button {
+                            model.setCameraShape(shape)
+                        } label: {
+                            if model.cameraShape == shape {
+                                Label(shape.displayName, systemImage: "checkmark")
+                            } else {
+                                Text(shape.displayName)
+                            }
+                        }
+                    }
+                }
                 Section("画面大小（也可在画面上滚动或双指缩放）") {
                     ForEach(RecorderModel.cameraSizePresets, id: \.size) { preset in
                         Button {
@@ -394,6 +407,31 @@ struct RecordingSettingsPopover: View {
             Picker("光标", selection: $model.cursorMode) {
                 ForEach(CursorCaptureMode.allCases) { Text($0.title).tag($0) }
             }
+            Section("摄像头") {
+                Picker("形状", selection: Binding(
+                    get: { model.cameraShape },
+                    set: { model.setCameraShape($0) }
+                )) {
+                    ForEach(OverlayShape.allCases) { Text($0.displayName).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                LabeledContent("大小") {
+                    HStack(spacing: 8) {
+                        Slider(
+                            value: Binding(
+                                get: { model.effectiveCameraSize },
+                                set: { model.setCameraPreviewSize($0.rounded()) }
+                            ),
+                            in: CameraOverlaySettings.minimumSize...CameraOverlaySettings.maximumSize
+                        )
+                        Text("\(Int(model.effectiveCameraSize)) pt")
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                            .frame(width: 48, alignment: .trailing)
+                    }
+                }
+            }
+            .disabled(model.cameraID == nil)
             Toggle("根据点击自动添加缩放", isOn: $model.autoZoom)
             Toggle("录完自动识别字幕", isOn: $model.autoCaptions)
             LabeledContent("快捷键") {

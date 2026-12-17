@@ -516,7 +516,7 @@ private struct CameraPanel: View {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("形状").font(.system(size: 12))
                         PillPicker(
-                            options: [(OverlayShape.circle, "圆形"), (.roundedRectangle, "圆角矩形")],
+                            options: [(OverlayShape.circle, "圆形"), (.roundedRectangle, "方形")],
                             selection: editBinding(model, \.camera.shape)
                         )
                     }

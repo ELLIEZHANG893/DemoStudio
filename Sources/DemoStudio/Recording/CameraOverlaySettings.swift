@@ -54,7 +54,7 @@ enum OverlayShape: String, CaseIterable, Identifiable {
     var displayName: String {
         switch self {
         case .circle: return "圆形"
-        case .roundedRectangle: return "圆角矩形"
+        case .roundedRectangle: return "方形"
         }
     }
 

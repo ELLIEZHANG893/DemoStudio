@@ -113,6 +113,11 @@ final class RecorderModel: ObservableObject {
         didSet { defaults.set(cameraPreviewSize, forKey: Keys.cameraSize) }
     }
 
+    /// Shape of the camera bubble while recording; also the starting shape in the editor.
+    @Published private(set) var cameraShape: OverlayShape {
+        didSet { defaults.set(cameraShape.rawValue, forKey: Keys.cameraShape) }
+    }
+
     var mode: CaptureMode {
         switch target {
         case .display: return .display
@@ -158,6 +163,7 @@ final class RecorderModel: ObservableObject {
         static let autoZoom = "recorder.autoZoom"
         static let hasLaunched = "recorder.hasLaunched"
         static let cameraSize = "recorder.cameraSize"
+        static let cameraShape = "recorder.cameraShape"
     }
 
     init() {
@@ -177,6 +183,7 @@ final class RecorderModel: ObservableObject {
         autoCaptions = defaults.object(forKey: Keys.autoCaptions) as? Bool ?? true
         autoZoom = defaults.object(forKey: Keys.autoZoom) as? Bool ?? true
         cameraPreviewSize = defaults.object(forKey: Keys.cameraSize) as? Double
+        cameraShape = OverlayShape(rawValue: defaults.string(forKey: Keys.cameraShape) ?? "") ?? .circle
 
         recorder.onStreamFailure = { [weak self] error in
             Task { @MainActor in self?.handleStreamFailure(error) }
@@ -355,6 +362,7 @@ final class RecorderModel: ObservableObject {
         }()
         let area = target.areaRect
         bubbleSettings.isEnabled = true
+        bubbleSettings.shape = cameraShape
         bubbleSettings.size = cameraPreviewSize ?? min(220, max(120, area.height * 0.2))
         if bubbleSettings.matchingCorner(inAreaSize: area.size) == nil,
            !CGRect(x: 0, y: 0, width: 1, height: 1).contains(bubbleSettings.normalizedCenter) {
@@ -374,6 +382,19 @@ final class RecorderModel: ObservableObject {
         if let bubble, bubble.isVisible {
             bubble.apply(settings: bubbleSettings, area: target.areaRect)
         }
+    }
+
+    func setCameraShape(_ shape: OverlayShape) {
+        cameraShape = shape
+        bubbleSettings.shape = shape
+        if let bubble, bubble.isVisible {
+            bubble.apply(settings: bubbleSettings, area: target.areaRect)
+        }
+    }
+
+    /// The size the bubble shows at right now, for the settings slider.
+    var effectiveCameraSize: Double {
+        cameraPreviewSize ?? min(220, max(120, Double(target.areaRect.height) * 0.2))
     }
 
     private func hideCameraPreview() {
@@ -545,6 +566,7 @@ final class RecorderModel: ObservableObject {
                 var edit = EditState()
                 edit.trimEnd = nil
                 edit.camera.corner = bubbleCorner
+                edit.camera.shape = cameraShape
                 // Keep the bubble roughly as big, relative to the screen, as it was while recording.
                 let areaHeight = max(1, Double(started.areaRect.height))
                 let edge = Double(bubbleSettings.edge(inAreaSize: started.areaRect.size))

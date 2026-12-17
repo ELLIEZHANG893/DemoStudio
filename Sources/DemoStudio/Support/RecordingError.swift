@@ -22,6 +22,7 @@ enum RecordingError: LocalizedError {
     case subtitleAudioExtractFailed(underlying: Error?)
     case subtitleBurnFailed(underlying: Error?)
     case subtitleEmpty
+    case saveTimedOut
 
     var errorDescription: String? {
         switch self {
@@ -67,6 +68,8 @@ enum RecordingError: LocalizedError {
             return "字幕烧录失败"
         case .subtitleEmpty:
             return "没有识别到可生成字幕的语音"
+        case .saveTimedOut:
+            return "保存录制超时"
         }
     }
 
@@ -109,6 +112,8 @@ enum RecordingError: LocalizedError {
             return "识别超时或失败，请确认已授权语音识别，并在有网络时重试（首次可能需下载语言包）。"
         case .subtitleEmpty:
             return "请录制至少约 2 秒、并打开麦克风说几句话后再生成字幕。"
+        case .saveTimedOut:
+            return "系统录屏服务长时间没有响应，这次录制没能保存。请重新录制；如果反复出现，请重启 Demo Studio。"
         default:
             return nil
         }

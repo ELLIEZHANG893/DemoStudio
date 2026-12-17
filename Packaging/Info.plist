@@ -3,21 +3,43 @@
 <plist version="1.0">
 <dict>
 	<key>CFBundleDevelopmentRegion</key>
-	<string>en</string>
+	<string>zh-Hans</string>
+	<key>CFBundleDisplayName</key>
+	<string>Demo Studio</string>
+	<key>CFBundleDocumentTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>Demo Studio 工程</string>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>LSHandlerRank</key>
+			<string>Owner</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>com.demostudio.project</string>
+			</array>
+			<key>LSTypeIsPackage</key>
+			<true/>
+		</dict>
+	</array>
 	<key>CFBundleExecutable</key>
 	<string>DemoStudio</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
 	<key>CFBundleIdentifier</key>
 	<string>com.demostudio.recorder</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
+	<key>CFBundleLocalizations</key>
+	<array>
+		<string>zh-Hans</string>
+		<string>en</string>
+	</array>
 	<key>CFBundleName</key>
 	<string>DemoStudio</string>
-	<key>CFBundleDisplayName</key>
-	<string>Demo Studio</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
-	<key>CFBundleIconFile</key>
-	<string>AppIcon</string>
 	<key>CFBundleShortVersionString</key>
 	<string>$(MARKETING_VERSION)</string>
 	<key>CFBundleVersion</key>
@@ -28,13 +50,33 @@
 	<string>14.0</string>
 	<key>NSCameraUsageDescription</key>
 	<string>Demo Studio 需要使用摄像头，把你的画面作为画中画叠加到录屏中。</string>
-	<key>NSMicrophoneUsageDescription</key>
-	<string>Demo Studio 需要使用麦克风，把你的解说录进视频。</string>
-	<key>NSSpeechRecognitionUsageDescription</key>
-	<string>Demo Studio 需要使用语音识别，根据你的解说自动生成字幕。</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Demo Studio 需要使用麦克风，把你的解说录进视频。</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Demo Studio 需要使用语音识别，根据你的解说自动生成字幕。</string>
+	<key>UTExportedTypeDeclarations</key>
+	<array>
+		<dict>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>com.apple.package</string>
+			</array>
+			<key>UTTypeDescription</key>
+			<string>Demo Studio 工程</string>
+			<key>UTTypeIdentifier</key>
+			<string>com.demostudio.project</string>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>demostudio</string>
+				</array>
+			</dict>
+		</dict>
+	</array>
 </dict>
 </plist>

@@ -72,9 +72,9 @@ enum OverlayShape: String, CaseIterable, Identifiable {
 /// All geometry is expressed relative to the *recorded area* rather than the display, so the
 /// same numbers work for a full-screen recording and for a hand-picked region.
 struct CameraOverlaySettings: Equatable {
-    /// Bubble edge length in points. PRD range is 50-300.
-    static let minimumSize: Double = 50
-    static let maximumSize: Double = 300
+    /// Bubble edge length in points.
+    static let minimumSize: Double = 80
+    static let maximumSize: Double = 420
     /// How close to the standard margin a drag has to land before it snaps there.
     static let snapThreshold: CGFloat = 20
 

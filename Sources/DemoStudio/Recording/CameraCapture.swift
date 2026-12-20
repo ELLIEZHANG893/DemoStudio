@@ -3,23 +3,28 @@
 @preconcurrency import AVFoundation
 import CoreVideo
 import Foundation
+import OSLog
 
-/// Runs an `AVCaptureSession` purely as a frame source: it hands the newest camera frame to
-/// whoever asks, and offers a preview layer for the on-screen bubble.
-///
-/// Frames are intentionally not written to their own file yet. When the editor needs to move
-/// the bubble after the fact, this class gains an `AVAssetWriter` alongside the existing
-/// output and compositing moves to export time.
+private let cameraLog = Logger(subsystem: "com.demostudio.recorder", category: "Camera")
+
+/// Runs an `AVCaptureSession` as a frame source: it hands the newest camera frame to the
+/// on-screen bubble and, while recording, writes every frame to the take's own `camera.mov`
+/// so the bubble can be restyled in the editor afterwards.
 /// Safe to hand across queues because the session is only reconfigured on `sessionQueue` and
 /// the shared frame is guarded by `frameLock`.
 final class CameraCapture: NSObject, @unchecked Sendable {
-    private let session = AVCaptureSession()
+    fileprivate let session = AVCaptureSession()
     private let videoOutput = AVCaptureVideoDataOutput()
     private let sessionQueue = DispatchQueue(label: "com.demostudio.CameraCapture.session")
-    private let frameQueue = DispatchQueue(label: "com.demostudio.CameraCapture.frames")
+    fileprivate let frameQueue = DispatchQueue(
+        label: "com.demostudio.CameraCapture.frames",
+        autoreleaseFrequency: .workItem
+    )
 
     private let frameLock = NSLock()
     private var newestFrame: CVPixelBuffer?
+    /// Only touched on `frameQueue`.
+    fileprivate var fileWriter: FileWriter?
 
     private(set) var isRunning = false
 
@@ -29,14 +34,28 @@ final class CameraCapture: NSObject, @unchecked Sendable {
 
     // MARK: - Lifecycle
 
-    func start() async throws {
-        guard !isRunning else { return }
+    /// Cameras the user can pick from, built-in first.
+    static var availableDevices: [AVCaptureDevice] {
+        AVCaptureDevice.DiscoverySession(
+            deviceTypes: [.builtInWideAngleCamera, .external, .continuityCamera, .deskViewCamera],
+            mediaType: .video,
+            position: .unspecified
+        ).devices
+    }
+
+    private(set) var deviceID: String?
+
+    func start(deviceID: String? = nil) async throws {
+        if isRunning, deviceID == self.deviceID { return }
+        if isRunning { stop() }
         guard CameraPermission.status == .granted else {
             throw RecordingError.cameraPermissionDenied
         }
-        guard let device = AVCaptureDevice.default(for: .video) else {
+        let chosen = deviceID.flatMap { AVCaptureDevice(uniqueID: $0) }
+        guard let device = chosen ?? AVCaptureDevice.default(for: .video) else {
             throw RecordingError.cameraUnavailable
         }
+        self.deviceID = device.uniqueID
 
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             sessionQueue.async { [self] in
@@ -143,5 +162,97 @@ extension CameraCapture: AVCaptureVideoDataOutputSampleBufferDelegate {
         frameLock.lock()
         newestFrame = pixelBuffer
         frameLock.unlock()
+        appendToFile(sampleBuffer, pixelBuffer: pixelBuffer)
     }
+}
+
+// MARK: - Writing to its own file
+
+extension CameraCapture {
+    /// Starts saving every camera frame to `url`, so the bubble can be repositioned and
+    /// restyled in the editor after the take.
+    func beginWriting(to url: URL) throws {
+        let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
+            AVVideoCodecKey: AVVideoCodecType.h264,
+            AVVideoWidthKey: 1280,
+            AVVideoHeightKey: 720,
+            AVVideoScalingModeKey: AVVideoScalingModeResizeAspectFill,
+            // The bubble never shows more than ~900px even in a 4K export.
+            AVVideoCompressionPropertiesKey: [AVVideoAverageBitRateKey: 3_000_000]
+        ])
+        input.expectsMediaDataInRealTime = true
+        guard writer.canAdd(input) else { throw RecordingError.cameraSetupFailed(underlying: nil) }
+        writer.add(input)
+        // The adaptor must exist before writing starts: creating one afterwards raises an
+        // Objective-C exception, which on the main thread silently wedges the main queue.
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: nil)
+        guard writer.startWriting() else { throw RecordingError.cameraSetupFailed(underlying: writer.error) }
+        frameQueue.sync {
+            fileWriter = FileWriter(writer: writer, input: input, adaptor: adaptor)
+        }
+    }
+
+    /// Finishes the file. Returns the host-clock time of its first frame, or nil when nothing
+    /// was written.
+    func finishWriting() async -> Double? {
+        let current: FileWriter? = frameQueue.sync {
+            let value = fileWriter
+            fileWriter = nil
+            value?.input.markAsFinished()
+            return value
+        }
+        guard let current, let first = current.firstHostTime, current.writer.status == .writing else {
+            if let current {
+                cameraLog.error("camera file not usable: status \(current.writer.status.rawValue), error \(current.writer.error?.localizedDescription ?? "none"), frames started \(current.firstHostTime != nil)")
+                current.writer.cancelWriting()
+            }
+            return nil
+        }
+        let writer = current.writer
+        let finished = await withDeadline(seconds: 10) { done in
+            writer.finishWriting { done() }
+        }
+        guard finished, writer.status == .completed else {
+            cameraLog.error("camera file did not finish: \(finished), status \(writer.status.rawValue), \(writer.error?.localizedDescription ?? "none")")
+            if !finished { writer.cancelWriting() }
+            return nil
+        }
+        return first
+    }
+
+    func cancelWriting() {
+        frameQueue.sync {
+            fileWriter?.writer.cancelWriting()
+            fileWriter = nil
+        }
+    }
+
+    private func appendToFile(_ sampleBuffer: CMSampleBuffer, pixelBuffer: CVPixelBuffer) {
+        guard var current = fileWriter, current.writer.status == .writing else { return }
+        // Capture timestamps run on the session clock; the screen runs on the host clock.
+        let sessionTime = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+        let hostTime: CMTime
+        if let clock = session.synchronizationClock {
+            hostTime = CMSyncConvertTime(sessionTime, from: clock, to: CMClockGetHostTimeClock())
+        } else {
+            hostTime = sessionTime
+        }
+        if current.firstHostTime == nil {
+            current.writer.startSession(atSourceTime: hostTime)
+            current.firstHostTime = hostTime.seconds
+            fileWriter = current
+        }
+        if current.input.isReadyForMoreMediaData,
+           !current.adaptor.append(pixelBuffer, withPresentationTime: hostTime) {
+            cameraLog.error("camera frame append failed: \(current.writer.error?.localizedDescription ?? "unknown")")
+        }
+    }
+}
+
+struct FileWriter {
+    let writer: AVAssetWriter
+    let input: AVAssetWriterInput
+    let adaptor: AVAssetWriterInputPixelBufferAdaptor
+    var firstHostTime: Double?
 }

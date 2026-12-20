@@ -79,8 +79,9 @@ final class CameraNarrationRecorder: NSObject, @unchecked Sendable {
         session.addOutput(movieOutput)
         if let connection = movieOutput.connection(with: .video),
            connection.isVideoMirroringSupported {
+            // The renderer mirrors at draw time, which is a setting the user can flip.
             connection.automaticallyAdjustsVideoMirroring = false
-            connection.isVideoMirrored = true
+            connection.isVideoMirrored = false
         }
     }
 }

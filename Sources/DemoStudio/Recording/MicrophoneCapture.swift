@@ -12,7 +12,10 @@ final class MicrophoneCapture: NSObject {
     private let session = AVCaptureSession()
     private let audioOutput = AVCaptureAudioDataOutput()
     private let sessionQueue = DispatchQueue(label: "com.demostudio.MicrophoneCapture.session")
-    private let sampleQueue = DispatchQueue(label: "com.demostudio.MicrophoneCapture.samples")
+    private let sampleQueue = DispatchQueue(
+        label: "com.demostudio.MicrophoneCapture.samples",
+        autoreleaseFrequency: .workItem
+    )
     private let lock = NSLock()
 
     private let targetFormat: AVAudioFormat
@@ -45,12 +48,13 @@ final class MicrophoneCapture: NSObject {
         super.init()
     }
 
-    func start() throws {
+    func start(deviceID: String? = nil) throws {
         guard !isRunning else { return }
         guard MicrophonePermission.status == .granted else {
             throw RecordingError.microphonePermissionDenied
         }
-        guard let device = AVCaptureDevice.default(for: .audio) else {
+        let chosen = deviceID.flatMap { AVCaptureDevice(uniqueID: $0) }
+        guard let device = chosen ?? AVCaptureDevice.default(for: .audio) else {
             throw RecordingError.microphoneUnavailable
         }
 

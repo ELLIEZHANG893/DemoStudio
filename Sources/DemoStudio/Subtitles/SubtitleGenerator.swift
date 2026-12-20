@@ -1,12 +1,5 @@
 import Foundation
 
-struct SubtitleJobResult: Sendable {
-    var srtURL: URL
-    var captionedVideoURL: URL?
-    var segmentCount: Int
-    var burnErrorDescription: String?
-}
-
 enum SubtitleLanguage: String, CaseIterable, Identifiable {
     case automatic
     case chinese
@@ -30,7 +23,7 @@ enum SubtitleLanguage: String, CaseIterable, Identifiable {
     }
 }
 
-/// Runs transcription and exports edited timed cues to SRT or a burned-in MP4.
+/// Runs transcription and exports timed cues to SRT. Burn-in happens in `SceneRenderer`.
 enum SubtitleGenerator {
     static func transcribe(
         for videoURL: URL,
@@ -48,52 +41,5 @@ enum SubtitleGenerator {
         let srtURL = videoURL.deletingPathExtension().appendingPathExtension("srt")
         try SRTWriter.write(segments, to: srtURL)
         return srtURL
-    }
-
-    static func generate(
-        for videoURL: URL,
-        progress: @escaping @Sendable (Double) -> Void
-    ) async throws -> SubtitleJobResult {
-        let segments = try await transcribe(for: videoURL) { value in
-            progress(value * 0.7)
-        }
-
-        guard !segments.isEmpty else {
-            throw RecordingError.subtitleEmpty
-        }
-
-        let srtURL = videoURL.deletingPathExtension().appendingPathExtension("srt")
-        try SRTWriter.write(segments, to: srtURL)
-        progress(0.78)
-
-        let baseName = videoURL.deletingPathExtension().lastPathComponent
-        let captionedURL = videoURL
-            .deletingLastPathComponent()
-            .appendingPathComponent("\(baseName)-字幕")
-            .appendingPathExtension("mp4")
-
-        do {
-            try await SubtitleBurner.burn(
-                videoURL: videoURL,
-                segments: segments,
-                outputURL: captionedURL
-            )
-            progress(1)
-            return SubtitleJobResult(
-                srtURL: srtURL,
-                captionedVideoURL: captionedURL,
-                segmentCount: segments.count,
-                burnErrorDescription: nil
-            )
-        } catch {
-            progress(1)
-            return SubtitleJobResult(
-                srtURL: srtURL,
-                captionedVideoURL: nil,
-                segmentCount: segments.count,
-                burnErrorDescription: (error as? LocalizedError)?.errorDescription
-                    ?? error.localizedDescription
-            )
-        }
     }
 }

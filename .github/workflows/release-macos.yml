@@ -34,7 +34,8 @@ jobs:
           fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
-      - name: Require distribution credentials
+      - name: Check distribution credentials
+        id: credentials
         env:
           DEVELOPER_ID_CERTIFICATE: ${{ secrets.DEVELOPER_ID_CERTIFICATE_P12_BASE64 }}
           DEVELOPER_ID_PASSWORD: ${{ secrets.DEVELOPER_ID_CERTIFICATE_PASSWORD }}
@@ -48,11 +49,21 @@ jobs:
             if [[ -z "${!name}" ]]; then missing+=("$name"); fi
           done
           if (( ${#missing[@]} )); then
-            printf 'Missing required GitHub secrets: %s\n' "${missing[*]}" >&2
-            exit 1
+            printf '::warning::Missing Developer ID / notarization secrets (%s). Publishing an ad-hoc signed DMG instead; users must allow it under Privacy & Security on first launch.\n' "${missing[*]}"
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "signed=true" >> "$GITHUB_OUTPUT"
           fi
 
+      - name: Build ad-hoc signed DMG
+        if: steps.credentials.outputs.signed != 'true'
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          DEMO_STUDIO_VERSION="${TAG#v}" Scripts/make-dmg.sh
+
       - name: Import Developer ID certificate
+        if: steps.credentials.outputs.signed == 'true'
         env:
           CERTIFICATE_BASE64: ${{ secrets.DEVELOPER_ID_CERTIFICATE_P12_BASE64 }}
           CERTIFICATE_PASSWORD: ${{ secrets.DEVELOPER_ID_CERTIFICATE_PASSWORD }}
@@ -71,6 +82,7 @@ jobs:
           echo "KEYCHAIN_PASSWORD=$KEYCHAIN_PASSWORD" >> "$GITHUB_ENV"
 
       - name: Archive universal app
+        if: steps.credentials.outputs.signed == 'true'
         env:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           TAG: ${{ steps.version.outputs.tag }}
@@ -97,6 +109,7 @@ jobs:
           codesign --verify --deep --strict --verbose=2 "$app"
 
       - name: Notarize and package
+        if: steps.credentials.outputs.signed == 'true'
         env:
           NOTARY_KEY_BASE64: ${{ secrets.APPLE_NOTARY_KEY_BASE64 }}
           NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}

@@ -3,7 +3,7 @@
 # 打出一个可以直接发给用户下载的 DMG（通用二进制，Apple 芯片和 Intel 都能跑）。
 #
 #   Scripts/make-dmg.sh              # 生成 dist/DemoStudio-<版本>-macOS.dmg
-#   DEMO_STUDIO_VERSION=0.4.1 Scripts/make-dmg.sh
+#   DEMO_STUDIO_VERSION=0.4.2 Scripts/make-dmg.sh
 #
 # 没有 Apple Developer ID 时，App 使用临时签名（ad-hoc），用户第一次打开需要在
 # 「系统设置 › 隐私与安全性」里点「仍要打开」。有 Developer ID 的正式发布请走
@@ -14,7 +14,7 @@ set -euo pipefail
 PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$PROJECT_ROOT"
 
-version="${DEMO_STUDIO_VERSION:-0.4.1}"
+version="${DEMO_STUDIO_VERSION:-0.4.2}"
 export DEMO_STUDIO_VERSION="$version"
 
 echo "==> 编译通用版本 ${version}"

@@ -289,12 +289,12 @@ final class SceneRenderer: @unchecked Sendable {
                     else { return CIImage(color: CIColor(red: 0.1, green: 0.1, blue: 0.12)).cropped(to: rect) }
                     let scale = max(size.width / source.extent.width, size.height / source.extent.height)
                     let scaled = source.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
-                    return scaled
+                    return Self.resident(scaled
                         .transformed(by: CGAffineTransform(
                             translationX: (size.width - scaled.extent.width) / 2 - scaled.extent.minX,
                             y: (size.height - scaled.extent.height) / 2 - scaled.extent.minY
                         ))
-                        .cropped(to: rect)
+                        .cropped(to: rect))
                 }
                 return image
             }
@@ -424,7 +424,7 @@ final class SceneRenderer: @unchecked Sendable {
            let shape = path.track.shapes[id] {
             let url = package.appendingPathComponent(shape.file)
             let image = cache.image(for: "shape|\(shape.file)") {
-                CIImage(contentsOf: url) ?? CIImage.empty()
+                CIImage(contentsOf: url).map(Self.resident) ?? CIImage.empty()
             }
             if image.extent.height > 0 {
                 return ShapeImage(
@@ -643,27 +643,62 @@ final class SceneRenderer: @unchecked Sendable {
 
     // MARK: - Drawing helper
 
+    /// Draws into an IOSurface-backed buffer, so Core Image samples it on the GPU directly.
+    /// A CGImage-backed CIImage is re-uploaded to the GPU on every frame it is rendered in,
+    /// which made the full-frame masks, shadows and wallpaper cost most of each export frame.
     static func drawImage(size: CGSize, opaque: Bool = false, _ draw: (CGContext) -> Void) -> CIImage {
         let width = max(1, Int(size.width.rounded(.up)))
         let height = max(1, Int(size.height.rounded(.up)))
-        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+        guard let buffer = makeSurfaceBuffer(width: width, height: height),
+              let space = CGColorSpace(name: CGColorSpace.sRGB)
+        else { return CIImage.empty() }
+        CVPixelBufferLockBaseAddress(buffer, [])
+        defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
+        guard let base = CVPixelBufferGetBaseAddress(buffer),
               let context = CGContext(
-                data: nil,
+                data: base,
                 width: width,
                 height: height,
                 bitsPerComponent: 8,
-                bytesPerRow: 0,
+                bytesPerRow: CVPixelBufferGetBytesPerRow(buffer),
                 space: space,
-                bitmapInfo: opaque
-                    ? CGImageAlphaInfo.noneSkipLast.rawValue
-                    : CGImageAlphaInfo.premultipliedLast.rawValue
+                bitmapInfo: CGBitmapInfo.byteOrder32Little.rawValue | (opaque
+                    ? CGImageAlphaInfo.noneSkipFirst.rawValue
+                    : CGImageAlphaInfo.premultipliedFirst.rawValue)
               )
         else { return CIImage.empty() }
+        context.clear(CGRect(x: 0, y: 0, width: width, height: height))
         context.setShouldAntialias(true)
         context.interpolationQuality = .high
         draw(context)
-        guard let image = context.makeImage() else { return CIImage.empty() }
-        return CIImage(cgImage: image)
+        context.flush()
+        return CIImage(cvPixelBuffer: buffer, options: [.colorSpace: space])
+    }
+
+    /// Renders `image` once into an IOSurface-backed buffer at its own extent, so later frames
+    /// sample GPU memory instead of re-uploading a file-backed bitmap.
+    static func resident(_ image: CIImage) -> CIImage {
+        let extent = image.extent.integral
+        guard extent.width > 0, extent.height > 0, extent.width < 16_384, extent.height < 16_384,
+              let buffer = makeSurfaceBuffer(width: Int(extent.width), height: Int(extent.height)),
+              let space = CGColorSpace(name: CGColorSpace.sRGB)
+        else { return image }
+        let moved = image.transformed(by: CGAffineTransform(translationX: -extent.minX, y: -extent.minY))
+        sharedContext.render(moved, to: buffer, bounds: CGRect(origin: .zero, size: extent.size), colorSpace: space)
+        return CIImage(cvPixelBuffer: buffer, options: [.colorSpace: space])
+            .transformed(by: CGAffineTransform(translationX: extent.minX, y: extent.minY))
+    }
+
+    private static func makeSurfaceBuffer(width: Int, height: Int) -> CVPixelBuffer? {
+        var buffer: CVPixelBuffer?
+        let attributes: [String: Any] = [
+            kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any](),
+            kCVPixelBufferMetalCompatibilityKey as String: true,
+            kCVPixelBufferCGBitmapContextCompatibilityKey as String: true
+        ]
+        CVPixelBufferCreate(kCFAllocatorDefault, width, height, kCVPixelFormatType_32BGRA,
+                            attributes as CFDictionary, &buffer)
+        return buffer
     }
 }
 

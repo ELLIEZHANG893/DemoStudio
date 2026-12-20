@@ -642,6 +642,21 @@ private struct CaptionsPanel: View {
                 }
                 .disabled(model.isTranscribing)
             }
+            VStack(alignment: .leading, spacing: 5) {
+                Text("专有词").font(.system(size: 11, weight: .medium)).foregroundStyle(Theme.secondaryText)
+                TextField("产品名、人名等，用逗号分隔", text: $model.captionVocabulary, axis: .vertical)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 12))
+                    .lineLimit(1...3)
+                    .padding(7)
+                    .background(Color.black.opacity(0.25), in: RoundedRectangle(cornerRadius: 6))
+                Text("识别时会优先认出这些词，例如：Demo Studio, Claude, 小红书")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.white.opacity(0.4))
+            }
+            if !model.edit.captions.isEmpty {
+                CaptionReplaceRow(model: model)
+            }
             ToggleRow(title: "在视频中显示字幕", isOn: editBinding(model, \.captionStyle.isVisible))
             if model.edit.captionStyle.isVisible {
                 SliderRow(title: "字号", value: editBinding(model, \.captionStyle.fontSize),
@@ -674,6 +689,46 @@ private struct CaptionsPanel: View {
                 }
             }
         }
+    }
+}
+
+/// Fixes a word the recognizer got wrong everywhere at once.
+private struct CaptionReplaceRow: View {
+    @ObservedObject var model: EditorModel
+    @State private var find = ""
+    @State private var replacement = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text("查找替换").font(.system(size: 11, weight: .medium)).foregroundStyle(Theme.secondaryText)
+            HStack(spacing: 6) {
+                field("识别错的词", text: $find)
+                Image(systemName: "arrow.right").font(.system(size: 9, weight: .bold)).foregroundStyle(.white.opacity(0.4))
+                field("改成", text: $replacement)
+                Button("全部替换") {
+                    if model.replaceInCaptions(find, with: replacement) > 0 {
+                        find = ""
+                        replacement = ""
+                    }
+                }
+                .controlSize(.small)
+                .disabled(find.isEmpty)
+            }
+        }
+    }
+
+    private func field(_ prompt: String, text: Binding<String>) -> some View {
+        TextField(prompt, text: text)
+            .textFieldStyle(.plain)
+            .font(.system(size: 12))
+            .padding(6)
+            .background(Color.black.opacity(0.25), in: RoundedRectangle(cornerRadius: 6))
+            .onSubmit {
+                if model.replaceInCaptions(find, with: replacement) > 0 {
+                    find = ""
+                    replacement = ""
+                }
+            }
     }
 }
 

@@ -28,11 +28,13 @@ enum SubtitleGenerator {
     static func transcribe(
         for videoURL: URL,
         language: SubtitleLanguage = .automatic,
+        vocabulary: [String] = [],
         progress: @escaping @Sendable (Double) -> Void
     ) async throws -> [SubtitleSegment] {
         try await SpeechTranscriber().transcribe(
             videoURL: videoURL,
             language: language,
+            vocabulary: vocabulary,
             progress: progress
         )
     }

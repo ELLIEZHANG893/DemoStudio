@@ -69,6 +69,10 @@ final class EditorModel: ObservableObject {
     @Published private(set) var canUndo = false
     @Published private(set) var canRedo = false
     @Published private(set) var isTranscribing = false
+    /// Names and terms the recognizer should expect, shared by every project.
+    @Published var captionVocabulary: String = UserDefaults.standard.string(forKey: "captions.vocabulary") ?? "" {
+        didSet { UserDefaults.standard.set(captionVocabulary, forKey: "captions.vocabulary") }
+    }
     @Published private(set) var transcriptionProgress: Double = 0
     @Published var exportState: ExportState = .idle
     @Published var isExportSheetPresented = false
@@ -447,6 +451,10 @@ final class EditorModel: ObservableObject {
         }
         let offset = manifest.camera.flatMap { $0.hasAudio ? $0.offset : nil } ?? 0
         let language = edit.captionStyle.language
+        let vocabulary = captionVocabulary
+            .components(separatedBy: CharacterSet(charactersIn: ",，、;；\n"))
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
         isTranscribing = true
         transcriptionProgress = 0
         inspectorTab = .captions
@@ -457,7 +465,7 @@ final class EditorModel: ObservableObject {
                 return
             }
             do {
-                let cues = try await SubtitleGenerator.transcribe(for: source, language: language) { [weak self] value in
+                let cues = try await SubtitleGenerator.transcribe(for: source, language: language, vocabulary: vocabulary) { [weak self] value in
                     Task { @MainActor in self?.transcriptionProgress = value }
                 }
                 update { edit in
@@ -487,6 +495,26 @@ final class EditorModel: ObservableObject {
             guard edit.captions.indices.contains(index) else { return }
             change(&edit.captions[index])
         }
+    }
+
+    /// Replaces `find` in every caption (letters matched without case) and returns how many
+    /// captions changed, as one undoable edit.
+    @discardableResult
+    func replaceInCaptions(_ find: String, with replacement: String) -> Int {
+        guard !find.isEmpty else { return 0 }
+        let changed = edit.captions.filter { $0.text.range(of: find, options: .caseInsensitive) != nil }.count
+        guard changed > 0 else {
+            showToast("字幕里没有「\(find)」")
+            return 0
+        }
+        update { edit in
+            for index in edit.captions.indices {
+                edit.captions[index].text = edit.captions[index].text
+                    .replacingOccurrences(of: find, with: replacement, options: .caseInsensitive)
+            }
+        }
+        showToast("已替换 \(changed) 条字幕")
+        return changed
     }
 
     func addCaption() {

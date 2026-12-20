@@ -4,20 +4,34 @@ import Speech
 
 /// Turns a finished recording's narration into timed subtitle cues via Apple Speech.
 ///
-/// Uses short overlapping M4A chunks (Chinese URL recognition behaves better this way).
+/// The narration is cut at natural pauses into 20–45 s passages: long enough to give the
+/// recognizer sentence context, short enough for Apple's server limit, and never mid-word, so
+/// there is no overlap to de-duplicate. Fixed 12 s chunks with overlap cut words in half and
+/// repeated others at every seam.
 /// No third-party CLI tools — App Store sandbox safe.
 final class SpeechTranscriber {
     private static let preferredLocaleIdentifiers = ["zh-CN", "zh-Hans", "en-US", "en-GB"]
 
-    private let chunkDuration: TimeInterval = 12
-    private let chunkOverlap: TimeInterval = 1.0
+    private let minimumPassage: TimeInterval = 20
+    private let maximumPassage: TimeInterval = 45
     private let recognitionTimeout: TimeInterval = 90
+
+    /// Names a screen-recording narration often contains that the recognizer otherwise mangles.
+    static let builtInVocabulary = [
+        "Demo Studio", "GitHub", "Claude", "ChatGPT", "token", "API", "App", "AI",
+        "macOS", "Xcode", "Figma", "Notion", "剪映", "录屏", "字幕", "摄像头", "壁纸"
+    ]
 
     func transcribe(
         videoURL: URL,
         language: SubtitleLanguage = .automatic,
+        vocabulary: [String] = [],
         progress: @escaping @Sendable (Double) -> Void
     ) async throws -> [SubtitleSegment] {
+        var seen = Set<String>()
+        let context = (vocabulary + Self.builtInVocabulary)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty && seen.insert($0.lowercased()).inserted }
         guard let recognizer = Self.makeRecognizer(language: language) else {
             throw RecordingError.speechRecognizerUnavailable
         }
@@ -40,14 +54,17 @@ final class SpeechTranscriber {
             throw RecordingError.subtitleEmpty
         }
 
+        let cuts = (try? await Self.pauseCuts(
+            in: fullAudioURL,
+            duration: totalSeconds,
+            minimum: minimumPassage,
+            maximum: maximumPassage
+        )) ?? Self.evenCuts(duration: totalSeconds, maximum: maximumPassage)
+
         progress(0.08)
 
         var words: [SubtitleSegment] = []
-        var cursor: TimeInterval = 0
-        var chunkIndex = 0
-
-        while cursor < totalSeconds - 0.05 {
-            let end = min(cursor + chunkDuration, totalSeconds)
+        for (chunkIndex, (cursor, end)) in zip(cuts, cuts.dropFirst()).enumerated() {
             let range = CMTimeRange(
                 start: CMTime(seconds: cursor, preferredTimescale: 600),
                 duration: CMTime(seconds: end - cursor, preferredTimescale: 600)
@@ -63,18 +80,14 @@ final class SpeechTranscriber {
             let chunkWords = try await recognizeFile(
                 at: chunkURL,
                 recognizer: recognizer,
+                context: context,
                 timeOffset: cursor,
                 chunkDuration: end - cursor
             )
             words.append(contentsOf: chunkWords)
 
-            chunkIndex += 1
             let fraction = end / totalSeconds
             progress(0.08 + min(0.85, fraction * 0.85))
-
-            if end >= totalSeconds - 0.01 { break }
-            cursor = max(0, end - chunkOverlap)
-            if cursor >= end { break }
         }
 
         progress(1)
@@ -90,6 +103,7 @@ final class SpeechTranscriber {
     private func recognizeFile(
         at url: URL,
         recognizer: SFSpeechRecognizer,
+        context: [String],
         timeOffset: TimeInterval,
         chunkDuration: TimeInterval
     ) async throws -> [SubtitleSegment] {
@@ -97,6 +111,7 @@ final class SpeechTranscriber {
             let network = try await runRecognition(
                 url: url,
                 recognizer: recognizer,
+                context: context,
                 timeOffset: timeOffset,
                 chunkDuration: chunkDuration,
                 requireOnDevice: false
@@ -113,6 +128,7 @@ final class SpeechTranscriber {
                 return try await runRecognition(
                     url: url,
                     recognizer: recognizer,
+                    context: context,
                     timeOffset: timeOffset,
                     chunkDuration: chunkDuration,
                     requireOnDevice: true
@@ -131,6 +147,7 @@ final class SpeechTranscriber {
     private func runRecognition(
         url: URL,
         recognizer: SFSpeechRecognizer,
+        context: [String],
         timeOffset: TimeInterval,
         chunkDuration: TimeInterval,
         requireOnDevice: Bool
@@ -138,6 +155,7 @@ final class SpeechTranscriber {
         let request = SFSpeechURLRecognitionRequest(url: url)
         request.shouldReportPartialResults = false
         request.taskHint = .dictation
+        request.contextualStrings = context
         if #available(macOS 13.0, *) {
             request.addsPunctuation = true
         }
@@ -241,6 +259,95 @@ final class SpeechTranscriber {
             return true
         }
         return false
+    }
+
+    // MARK: - Passages
+
+    /// Passage boundaries in seconds, each cut at the quietest moment (300 ms smoothed loudness)
+    /// between `minimum` and `maximum` seconds after the previous cut.
+    static func pauseCuts(
+        in audioURL: URL,
+        duration: TimeInterval,
+        minimum: TimeInterval,
+        maximum: TimeInterval
+    ) async throws -> [TimeInterval] {
+        let loudness = try await frameLoudness(of: audioURL)
+        let framesPerSecond = 50.0
+        guard loudness.count > 1 else { return evenCuts(duration: duration, maximum: maximum) }
+        let window = 15
+        var smooth = [Float](repeating: 0, count: loudness.count)
+        var running: Float = 0
+        for index in 0..<loudness.count {
+            running += loudness[index]
+            if index >= window { running -= loudness[index - window] }
+            smooth[index] = running / Float(min(index + 1, window))
+        }
+        var cuts: [TimeInterval] = [0]
+        var start = 0
+        while Double(loudness.count - start) / framesPerSecond > maximum {
+            let lower = start + Int(minimum * framesPerSecond)
+            let upper = min(loudness.count - 1, start + Int(maximum * framesPerSecond))
+            var best = upper
+            var bestValue = Float.greatestFiniteMagnitude
+            // `window` frames of smoothing lag behind; centre the cut on the quiet stretch.
+            for index in lower...upper where smooth[index] < bestValue {
+                bestValue = smooth[index]
+                best = index
+            }
+            let cut = max(lower, best - window / 2)
+            cuts.append(Double(cut) / framesPerSecond)
+            start = cut
+        }
+        cuts.append(duration)
+        return cuts
+    }
+
+    static func evenCuts(duration: TimeInterval, maximum: TimeInterval) -> [TimeInterval] {
+        let count = max(1, Int((duration / maximum).rounded(.up)))
+        return (0...count).map { duration * Double($0) / Double(count) }
+    }
+
+    /// RMS loudness of each 20 ms frame, read as 16 kHz mono.
+    private static func frameLoudness(of url: URL) async throws -> [Float] {
+        let asset = AVURLAsset(url: url)
+        guard let track = try await asset.loadTracks(withMediaType: .audio).first else { return [] }
+        let reader = try AVAssetReader(asset: asset)
+        let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
+            AVFormatIDKey: kAudioFormatLinearPCM,
+            AVSampleRateKey: 16_000,
+            AVNumberOfChannelsKey: 1,
+            AVLinearPCMBitDepthKey: 32,
+            AVLinearPCMIsFloatKey: true,
+            AVLinearPCMIsNonInterleaved: false,
+            AVLinearPCMIsBigEndianKey: false
+        ])
+        reader.add(output)
+        guard reader.startReading() else { return [] }
+        let hop = 320
+        var frames: [Float] = []
+        var sum: Float = 0
+        var count = 0
+        var samples: [Float] = []
+        while let buffer = output.copyNextSampleBuffer(),
+              let block = CMSampleBufferGetDataBuffer(buffer) {
+            let length = CMBlockBufferGetDataLength(block) / MemoryLayout<Float>.size
+            if samples.count < length { samples = [Float](repeating: 0, count: length) }
+            _ = samples.withUnsafeMutableBytes {
+                CMBlockBufferCopyDataBytes(block, atOffset: 0,
+                                           dataLength: length * MemoryLayout<Float>.size,
+                                           destination: $0.baseAddress!)
+            }
+            for index in 0..<length {
+                sum += samples[index] * samples[index]
+                count += 1
+                if count == hop {
+                    frames.append((sum / Float(hop)).squareRoot())
+                    sum = 0
+                    count = 0
+                }
+            }
+        }
+        return frames
     }
 
     private func dedupeOverlapping(_ words: [SubtitleSegment]) -> [SubtitleSegment] {

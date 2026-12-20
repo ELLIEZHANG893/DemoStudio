@@ -14,11 +14,11 @@ DEMO_STUDIO_VERSION=0.4.1 ./Scripts/make-dmg.sh    # 指定版本号
 
 这个 DMG 使用临时签名（ad-hoc），没有经过 Apple 公证。用户第一次打开时 macOS 会拦截，需要到「系统设置 › 隐私与安全性」底部点「仍要打开」。之后正常使用；每次升级到新版本需要重新授权一次屏幕录制。
 
-把 DMG 上传到 GitHub Release（网页上「Draft a new release」拖进去，或 `gh release create v0.4.0 dist/*`）就能给用户下载。
+把 DMG 上传到 GitHub Release（网页上「Draft a new release」拖进去，或 `gh release create v0.4.1 dist/*`）就能给用户下载。
 
 ## 自动发布（GitHub Actions）
 
-推送形如 `v0.4.0` 的标签会运行 `.github/workflows/release-macos.yml`，也可以在 Actions 页面手动对已有标签重跑。
+推送形如 `v0.4.1` 的标签会运行 `.github/workflows/release-macos.yml`，也可以在 Actions 页面手动对已有标签重跑。
 
 - **配置了下面全部 secrets**：用 Xcode 归档通用版本，Developer ID 签名，提交 Apple 公证并 staple，发布 DMG、ZIP 和 SHA-256。用户打开时不会有任何警告。
 - **没有配置**：工作流给出警告，改用 `Scripts/make-dmg.sh` 打临时签名的 DMG 发布，用户首次打开需按上面的步骤允许。

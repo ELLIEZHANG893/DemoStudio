@@ -40,6 +40,17 @@ targets:
         SWIFT_STRICT_CONCURRENCY: minimal
         ENABLE_HARDENED_RUNTIME: YES
         CODE_SIGN_STYLE: Automatic
+        # On-device Whisper captions: whisper.cpp static libraries from Scripts/build-whisper.sh.
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
+        SWIFT_INCLUDE_PATHS: $(SRCROOT)/Vendor/CWhisper
+        OTHER_SWIFT_FLAGS: -Xcc -I$(SRCROOT)/Vendor/whisper.cpp/include -Xcc -I$(SRCROOT)/Vendor/whisper.cpp/ggml/include
+        LIBRARY_SEARCH_PATHS: $(SRCROOT)/.build/whisper/lib
+        OTHER_LDFLAGS: -lwhisper -lggml -lggml-base -lggml-cpu -lggml-metal -lggml-blas -lc++ -framework Metal -framework MetalKit -framework Accelerate
+    preBuildScripts:
+      - name: Build whisper.cpp
+        basedOnDependencyAnalysis: false
+        script: |
+          "$SRCROOT/Scripts/build-whisper.sh" $ARCHS
     scheme:
       build:
         targets:

@@ -73,6 +73,12 @@ final class EditorModel: ObservableObject {
     @Published var captionVocabulary: String = UserDefaults.standard.string(forKey: "captions.vocabulary") ?? "" {
         didSet { UserDefaults.standard.set(captionVocabulary, forKey: "captions.vocabulary") }
     }
+    /// Whisper when its model is downloaded (falls back to Apple Speech otherwise).
+    @Published var captionEngine: CaptionEngine = CaptionEngine(
+        rawValue: UserDefaults.standard.string(forKey: "captions.engine") ?? ""
+    ) ?? .whisper {
+        didSet { UserDefaults.standard.set(captionEngine.rawValue, forKey: "captions.engine") }
+    }
     @Published private(set) var transcriptionProgress: Double = 0
     @Published var exportState: ExportState = .idle
     @Published var isExportSheetPresented = false
@@ -458,16 +464,41 @@ final class EditorModel: ObservableObject {
         isTranscribing = true
         transcriptionProgress = 0
         inspectorTab = .captions
+        let wantsWhisper = captionEngine == .whisper
+        let whisperReady = WhisperModelStore.isInstalled
         Task {
             defer { isTranscribing = false }
-            guard await Self.ensureSpeechPermission() else {
-                errorMessage = "需要在「系统设置 → 隐私与安全性 → 语音识别」中允许 Demo Studio。"
-                return
+            let reportProgress: @Sendable (Double) -> Void = { [weak self] value in
+                Task { @MainActor in self?.transcriptionProgress = value }
             }
             do {
-                let cues = try await SubtitleGenerator.transcribe(for: source, language: language, vocabulary: vocabulary) { [weak self] value in
-                    Task { @MainActor in self?.transcriptionProgress = value }
+                var result: [SubtitleSegment]?
+                if wantsWhisper && whisperReady {
+                    do {
+                        result = try await SubtitleGenerator.transcribe(
+                            for: source, engine: .whisper, language: language, vocabulary: vocabulary, progress: reportProgress
+                        )
+                    } catch RecordingError.subtitleEmpty {
+                        throw RecordingError.subtitleEmpty
+                    } catch is CancellationError {
+                        return
+                    } catch {
+                        showToast("Whisper 识别失败，改用系统识别")
+                        transcriptionProgress = 0
+                    }
+                } else if wantsWhisper {
+                    showToast("Whisper 模型还没下载，本次先用系统识别")
                 }
+                if result == nil {
+                    guard await Self.ensureSpeechPermission() else {
+                        errorMessage = "需要在「系统设置 → 隐私与安全性 → 语音识别」中允许 Demo Studio。"
+                        return
+                    }
+                    result = try await SubtitleGenerator.transcribe(
+                        for: source, engine: .apple, language: language, vocabulary: vocabulary, progress: reportProgress
+                    )
+                }
+                let cues = result ?? []
                 update { edit in
                     edit.captions = cues.map {
                         SubtitleSegment(start: $0.start + offset, end: $0.end + offset, text: $0.text)

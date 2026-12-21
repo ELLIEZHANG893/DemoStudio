@@ -20,6 +20,8 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@v4
+        with:
+          submodules: true
 
       - name: Resolve release tag
         id: version
@@ -31,6 +33,7 @@ jobs:
             tag="${{ inputs.tag }}"
             git fetch --tags --force
             git checkout "$tag"
+            git submodule update --init --depth 1
           fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
 

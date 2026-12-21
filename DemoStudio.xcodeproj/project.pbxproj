@@ -9,10 +9,12 @@
 /* Begin PBXBuildFile section */
 		00547455B587FEAE51587D94 /* CursorRecorder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 17785877833A7D5821A4D5EA /* CursorRecorder.swift */; };
 		06A35DE4EAFEA130C4775380 /* OutputLocation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0637D34CF7407A8D4D94550A /* OutputLocation.swift */; };
+		15FACC01477896F6D3B4676B /* WhisperModelStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0147E83D856ACFD6B5E607F6 /* WhisperModelStore.swift */; };
 		17897E225A7C620AE670C61E /* WallpaperPreset.swift in Sources */ = {isa = PBXBuildFile; fileRef = 541EC7DAD341AAAFEEB91A3B /* WallpaperPreset.swift */; };
 		1D7C7B201DD1B0B4D9750BE6 /* CaptureWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = D4B0089A6DB78384B6BC1169 /* CaptureWindow.swift */; };
 		2640B96075A49527CFAC9926 /* CameraPermission.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC788ADE5DE2CF860CBB6387 /* CameraPermission.swift */; };
 		302D8083DE9E1DF55CEC0231 /* MicrophonePermission.swift in Sources */ = {isa = PBXBuildFile; fileRef = 43333DB35D243A9F6A89ACF3 /* MicrophonePermission.swift */; };
+		3A7CFA2D90F519ECFC8534F0 /* WhisperTranscriber.swift in Sources */ = {isa = PBXBuildFile; fileRef = B974D058043DC542BB8033A4 /* WhisperTranscriber.swift */; };
 		3D122B9D0F1806121845AEA1 /* EditorModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBBBFE2AE141A4B1CA984733 /* EditorModel.swift */; };
 		46C5971A546D180625721D1B /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = A2F3A5D15956688D6B9F5F7F /* PrivacyInfo.xcprivacy */; };
 		508D323A06175329ECA8D467 /* AppIcon.icns in Resources */ = {isa = PBXBuildFile; fileRef = 06B2F0686193062B41BEE4BE /* AppIcon.icns */; };
@@ -57,6 +59,7 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		0147E83D856ACFD6B5E607F6 /* WhisperModelStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WhisperModelStore.swift; sourceTree = "<group>"; };
 		0637D34CF7407A8D4D94550A /* OutputLocation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OutputLocation.swift; sourceTree = "<group>"; };
 		06B2F0686193062B41BEE4BE /* AppIcon.icns */ = {isa = PBXFileReference; lastKnownFileType = image.icns; path = AppIcon.icns; sourceTree = "<group>"; };
 		07E52A0B9268977F09C13DBB /* SceneRenderer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SceneRenderer.swift; sourceTree = "<group>"; };
@@ -95,6 +98,7 @@
 		A2F3A5D15956688D6B9F5F7F /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		A92EB51375A20771EE2E9006 /* DemoCompositor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DemoCompositor.swift; sourceTree = "<group>"; };
 		B563F262E6069C0C8C1187CA /* SpeechTranscriber.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpeechTranscriber.swift; sourceTree = "<group>"; };
+		B974D058043DC542BB8033A4 /* WhisperTranscriber.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WhisperTranscriber.swift; sourceTree = "<group>"; };
 		BBBBFE2AE141A4B1CA984733 /* EditorModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorModel.swift; sourceTree = "<group>"; };
 		BC788ADE5DE2CF860CBB6387 /* CameraPermission.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraPermission.swift; sourceTree = "<group>"; };
 		C0B2DE7629487095C0791492 /* RecordingToolbar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecordingToolbar.swift; sourceTree = "<group>"; };
@@ -240,6 +244,8 @@
 				8605B53C7E6D681356C18BBB /* SRTWriter.swift */,
 				489169A7C9ECA9A6560A5946 /* SubtitleGenerator.swift */,
 				C16F8C00FDD607F3BE5F0B13 /* SubtitleSegment.swift */,
+				0147E83D856ACFD6B5E607F6 /* WhisperModelStore.swift */,
+				B974D058043DC542BB8033A4 /* WhisperTranscriber.swift */,
 			);
 			path = Subtitles;
 			sourceTree = "<group>";
@@ -283,6 +289,7 @@
 			isa = PBXNativeTarget;
 			buildConfigurationList = 0383D8157BF502542F464A9A /* Build configuration list for PBXNativeTarget "DemoStudio" */;
 			buildPhases = (
+				96EC6A6FC504EB8C8901B34C /* Build whisper.cpp */,
 				64F83C5237AFFCE96955B282 /* Sources */,
 				90AB31F212A79F8F527E488D /* Resources */,
 			);
@@ -343,6 +350,28 @@
 		};
 /* End PBXResourcesBuildPhase section */
 
+/* Begin PBXShellScriptBuildPhase section */
+		96EC6A6FC504EB8C8901B34C /* Build whisper.cpp */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Build whisper.cpp";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "\"$SRCROOT/Scripts/build-whisper.sh\" $ARCHS\n";
+		};
+/* End PBXShellScriptBuildPhase section */
+
 /* Begin PBXSourcesBuildPhase section */
 		64F83C5237AFFCE96955B282 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
@@ -392,6 +421,8 @@
 				6834C9DC13EE4ED4B4A918DD /* SubtitleSegment.swift in Sources */,
 				69EE585497D82DD03592A69D /* TimelineView.swift in Sources */,
 				17897E225A7C620AE670C61E /* WallpaperPreset.swift in Sources */,
+				15FACC01477896F6D3B4676B /* WhisperModelStore.swift in Sources */,
+				3A7CFA2D90F519ECFC8534F0 /* WhisperTranscriber.swift in Sources */,
 				F0663C71A4A4C82653F9CC78 /* ZoomPlanner.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -531,13 +562,18 @@
 				COMBINE_HIDPI_IMAGES = YES;
 				CURRENT_PROJECT_VERSION = 1;
 				ENABLE_HARDENED_RUNTIME = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Packaging/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = "@executable_path/../Frameworks";
+				LIBRARY_SEARCH_PATHS = "$(SRCROOT)/.build/whisper/lib";
 				MARKETING_VERSION = 0.3.0;
+				OTHER_LDFLAGS = "-lwhisper -lggml -lggml-base -lggml-cpu -lggml-metal -lggml-blas -lc++ -framework Metal -framework MetalKit -framework Accelerate";
+				OTHER_SWIFT_FLAGS = "-Xcc -I$(SRCROOT)/Vendor/whisper.cpp/include -Xcc -I$(SRCROOT)/Vendor/whisper.cpp/ggml/include";
 				PRODUCT_BUNDLE_IDENTIFIER = com.demostudio.recorder;
 				PRODUCT_NAME = DemoStudio;
 				SDKROOT = macosx;
+				SWIFT_INCLUDE_PATHS = "$(SRCROOT)/Vendor/CWhisper";
 				SWIFT_STRICT_CONCURRENCY = minimal;
 			};
 			name = Debug;
@@ -551,13 +587,18 @@
 				COMBINE_HIDPI_IMAGES = YES;
 				CURRENT_PROJECT_VERSION = 1;
 				ENABLE_HARDENED_RUNTIME = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Packaging/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = "@executable_path/../Frameworks";
+				LIBRARY_SEARCH_PATHS = "$(SRCROOT)/.build/whisper/lib";
 				MARKETING_VERSION = 0.3.0;
+				OTHER_LDFLAGS = "-lwhisper -lggml -lggml-base -lggml-cpu -lggml-metal -lggml-blas -lc++ -framework Metal -framework MetalKit -framework Accelerate";
+				OTHER_SWIFT_FLAGS = "-Xcc -I$(SRCROOT)/Vendor/whisper.cpp/include -Xcc -I$(SRCROOT)/Vendor/whisper.cpp/ggml/include";
 				PRODUCT_BUNDLE_IDENTIFIER = com.demostudio.recorder;
 				PRODUCT_NAME = DemoStudio;
 				SDKROOT = macosx;
+				SWIFT_INCLUDE_PATHS = "$(SRCROOT)/Vendor/CWhisper";
 				SWIFT_STRICT_CONCURRENCY = minimal;
 			};
 			name = Release;

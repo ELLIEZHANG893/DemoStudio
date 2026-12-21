@@ -23,15 +23,40 @@ enum SubtitleLanguage: String, CaseIterable, Identifiable {
     }
 }
 
+/// Which recognizer turns narration into captions.
+enum CaptionEngine: String, CaseIterable, Identifiable {
+    /// Apple Speech: nothing to download, weaker on Chinese mixed with English names.
+    case apple
+    /// Whisper large-v3-turbo on device: far more accurate, needs a one-time model download.
+    case whisper
+
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .apple: return "系统识别"
+        case .whisper: return "Whisper 高精度"
+        }
+    }
+}
+
 /// Runs transcription and exports timed cues to SRT. Burn-in happens in `SceneRenderer`.
 enum SubtitleGenerator {
     static func transcribe(
         for videoURL: URL,
+        engine: CaptionEngine = .apple,
         language: SubtitleLanguage = .automatic,
         vocabulary: [String] = [],
         progress: @escaping @Sendable (Double) -> Void
     ) async throws -> [SubtitleSegment] {
-        try await SpeechTranscriber().transcribe(
+        if engine == .whisper {
+            return try await WhisperTranscriber().transcribe(
+                videoURL: videoURL,
+                language: language,
+                vocabulary: vocabulary,
+                progress: progress
+            )
+        }
+        return try await SpeechTranscriber().transcribe(
             videoURL: videoURL,
             language: language,
             vocabulary: vocabulary,

@@ -7,7 +7,7 @@
 - 高清光标：光标单独记录，编辑时可放大、平滑轨迹、加点击波纹、静止自动隐藏
 - 精致画布：8 款壁纸 / 纯色 / 自定义图片背景，留白、圆角、阴影可调
 - 摄像头：单独录成一轨，事后可改位置、大小、形状、美颜打光，也能录完再补录讲解
-- 字幕：语音识别自动生成，逐条编辑文字与时间，导出时烧录并可附带 SRT
+- 字幕：语音识别自动生成，逐条编辑文字与时间，导出时烧录并可附带 SRT。可选本机 Whisper 高精度识别（首次使用下载约 575 MB 模型，中英混说的产品名基本不会认错），也可以用系统自带的语音识别
 - 导出：720p – 4K、30 / 60 fps 的 H.264 MP4
 
 ## 下载安装
@@ -77,7 +77,11 @@ Sources/DemoStudio/
 │   ├── DemoCompositor# AVVideoCompositing：预览与导出共用同一个渲染器
 │   └── ProjectExporter
 ├── Editor/           # 编辑器窗口：预览、时间轴、属性面板、导出面板
-└── Subtitles/        # 语音识别与 SRT
+└── Subtitles/        # 语音识别（Apple Speech / Whisper）与 SRT
+
+Vendor/
+├── whisper.cpp/      # git submodule，编译成静态库（Metal）链接进主程序
+└── CWhisper/         # module.modulemap，让 Swift 可以 import CWhisper
 ```
 
 几个关键设计：
@@ -92,9 +96,12 @@ Sources/DemoStudio/
 需要 macOS 14+ 和 Xcode 或 Command Line Tools。
 
 ```bash
+git submodule update --init --depth 1  # 拉取 whisper.cpp（build-app.sh 发现缺失时也会自动拉）
 ./Scripts/create-signing-identity.sh   # 只需一次：本地签名身份，避免每次编译都重新授权
 ./Scripts/build-app.sh                 # 编译并安装到 /Applications
 ```
+
+第一次编译会先用 cmake 把 whisper.cpp 编成静态库（约半分钟，结果缓存在 `.build/whisper`）。没装 cmake 时，脚本会在 `.build/cmake-venv` 里用 pip 装一份私有副本，不会改动系统。
 
 常用选项：`--no-install`（只生成 `build/DemoStudio.app`）、`--debug`、`--universal`（arm64 + x86_64）、`--adhoc`（临时签名，用于分发）。
 
@@ -149,6 +156,10 @@ tccutil reset Microphone com.demostudio.recorder
 
 `Scripts/build-app.sh` 直接调用 `swiftc`，没有走 `swift build`。因为本机 Command Line Tools 自带的 SwiftPM 是坏的：`ManifestAPI/libPackageDescription.dylib` 里缺少 `Package` 类的符号，任何清单都会链接失败。
 
-仓库里保留了 `Package.swift`，装了完整 Xcode 之后可以 `open Package.swift` 直接在 Xcode 里开发，届时 SwiftUI Preview 和 Instruments 都可用。
+仓库里保留了 `Package.swift`，但它还没有接入 whisper.cpp；在 Xcode 里开发请用 `DemoStudio.xcodeproj`（由 `project.yml` 生成，编译前会自动运行 `Scripts/build-whisper.sh`）。
 
 同一套 Command Line Tools 还有另一个已知问题：`/Library/Developer/CommandLineTools/usr/include/swift/` 下曾同时存在 `module.modulemap`（旧版残留）和 `bridging.modulemap`，两者重复定义 `SwiftBridging` 模块，导致任何 Swift 代码都编译不过。已通过把旧文件改名为 `module.modulemap.bak` 解决。
+
+## 第三方代码
+
+- [whisper.cpp](https://github.com/ggml-org/whisper.cpp)（MIT）：本机 Whisper 语音识别。模型文件 `ggml-large-v3-turbo-q5_0.bin`（OpenAI Whisper，MIT）和 Silero VAD 模型（MIT）在首次使用时从 Hugging Face 下载，下载后会校验 SHA-256。

@@ -1,0 +1,6 @@
+// Exposes whisper.cpp's C API to Swift as `import CWhisper`.
+// swiftc needs: -I Vendor/CWhisper -Xcc -I -Xcc Vendor/whisper.cpp/ggml/include
+module CWhisper [system] {
+    header "../whisper.cpp/include/whisper.h"
+    export *
+}

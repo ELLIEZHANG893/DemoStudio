@@ -49,7 +49,7 @@ enum SubtitleFormatting {
                 continue
             }
 
-            let tentative = currentText + piece
+            let tentative = joined(currentText, piece)
             let wouldBeLong = tentative.count > maxCharacters
             let wouldBeSlow = wordEnd - (cueStart ?? word.start) > maxDuration
             let punctuates = piece.contains(where: { "。！？；，、.!?;,".contains($0) })
@@ -69,6 +69,18 @@ enum SubtitleFormatting {
         }
         flush()
         return cues
+    }
+
+    /// Glues recognized pieces back into text: no space between Chinese characters, but one
+    /// between Latin words ("Demo" + "Studio" → "Demo Studio", "用" + "Demo" → "用Demo").
+    static func joined(_ text: String, _ piece: String) -> String {
+        guard let last = text.last, let first = piece.first,
+              isLatinWordCharacter(last), isLatinWordCharacter(first) else { return text + piece }
+        return text + " " + piece
+    }
+
+    private static func isLatinWordCharacter(_ character: Character) -> Bool {
+        character.isASCII && (character.isLetter || character.isNumber)
     }
 
     /// When Speech returns a full transcript without usable per-word timestamps (common for

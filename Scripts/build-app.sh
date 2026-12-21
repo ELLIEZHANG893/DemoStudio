@@ -84,6 +84,17 @@ if [[ ${#sources[@]} -eq 0 ]]; then
 	exit 1
 fi
 
+# On-device Whisper captions: whisper.cpp as static libraries (cached under .build/whisper).
+Scripts/build-whisper.sh "${architectures[@]}"
+whisper_flags=(
+	-I Vendor/CWhisper
+	-Xcc -I -Xcc Vendor/whisper.cpp/include
+	-Xcc -I -Xcc Vendor/whisper.cpp/ggml/include
+	-L .build/whisper/lib
+	-lwhisper -lggml -lggml-base -lggml-cpu -lggml-metal -lggml-blas -lc++
+	-framework Metal -framework MetalKit -framework Accelerate
+)
+
 echo "==> 编译 ${EXECUTABLE_NAME} (${configuration}, ${architectures[*]})"
 rm -rf "$BUILD_DIR"
 mkdir -p "$BUILD_DIR"
@@ -97,6 +108,7 @@ for arch in "${architectures[@]}"; do
 		-target "${arch}-apple-macos${DEPLOYMENT_TARGET}" \
 		-sdk "$sdk_path" \
 		-module-name "$EXECUTABLE_NAME" \
+		"${whisper_flags[@]}" \
 		-o "$slice" \
 		"${sources[@]}"
 	slices+=("$slice")

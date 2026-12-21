@@ -642,6 +642,7 @@ private struct CaptionsPanel: View {
                 }
                 .disabled(model.isTranscribing)
             }
+            CaptionEngineRow(model: model)
             VStack(alignment: .leading, spacing: 5) {
                 Text("专有词").font(.system(size: 11, weight: .medium)).foregroundStyle(Theme.secondaryText)
                 TextField("产品名、人名等，用逗号分隔", text: $model.captionVocabulary, axis: .vertical)
@@ -689,6 +690,94 @@ private struct CaptionsPanel: View {
                 }
             }
         }
+    }
+}
+
+/// Chooses the recognizer, and downloads the Whisper model the first time it is wanted.
+private struct CaptionEngineRow: View {
+    @ObservedObject var model: EditorModel
+    @ObservedObject private var store = WhisperModelStore.shared
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("识别引擎").font(.system(size: 11, weight: .medium)).foregroundStyle(Theme.secondaryText)
+            Picker("", selection: $model.captionEngine) {
+                ForEach(CaptionEngine.allCases) { Text($0.title).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .disabled(model.isTranscribing)
+            if model.captionEngine == .whisper {
+                whisperStatus
+            } else {
+                hint("苹果自带的语音识别，无需下载；中英混说时专有名词容易认错。")
+            }
+        }
+        .onAppear { store.refresh() }
+    }
+
+    @ViewBuilder
+    private var whisperStatus: some View {
+        switch store.state {
+        case .ready:
+            HStack(spacing: 6) {
+                Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                hint("模型已就绪，在本机识别，不上传音频。")
+                Spacer(minLength: 0)
+                Menu {
+                    Button("删除模型（释放 \(Self.sizeText)）", role: .destructive) { store.remove() }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+            }
+        case .missing:
+            VStack(alignment: .leading, spacing: 6) {
+                hint("准确率更高，尤其是中英混说的产品名。首次使用需要下载约 \(Self.sizeText) 的模型。")
+                Button {
+                    store.download()
+                } label: {
+                    Label("下载模型（\(Self.sizeText)）", systemImage: "arrow.down.circle")
+                        .frame(maxWidth: .infinity)
+                }
+            }
+        case .downloading(let fraction):
+            VStack(alignment: .leading, spacing: 4) {
+                ProgressView(value: fraction)
+                HStack {
+                    hint("正在下载模型 \(Int(fraction * 100))%  ·  可以继续编辑")
+                    Spacer()
+                    Button("取消") { store.cancelDownload() }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.accent)
+                }
+            }
+        case .failed(let message):
+            VStack(alignment: .leading, spacing: 6) {
+                Text(message).font(.system(size: 10.5)).foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button {
+                    store.download()
+                } label: {
+                    Label("重新下载", systemImage: "arrow.clockwise")
+                        .frame(maxWidth: .infinity)
+                }
+            }
+        }
+    }
+
+    private static var sizeText: String {
+        ByteCountFormatter.string(fromByteCount: WhisperModelStore.totalDownloadSize, countStyle: .file)
+    }
+
+    private func hint(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 10.5))
+            .foregroundStyle(.white.opacity(0.4))
+            .fixedSize(horizontal: false, vertical: true)
     }
 }
 
